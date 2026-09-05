@@ -21,10 +21,17 @@ describe("extractBlockedBy", () => {
   it("extracts blocked-by refs from explicit lines", () => {
     expect(extractBlockedBy("Blocked by #875")).toEqual([875]);
     expect(extractBlockedBy("Blocked by: #875, #903")).toEqual([875, 903]);
+    expect(extractBlockedBy("Blocked-by: #1020")).toEqual([1020]); // markky #1019 style
+    expect(extractBlockedBy("Blocked- by: #1020")).toEqual([1020]);
     expect(extractBlockedBy("- After #875: re-run the suite")).toEqual([875]);
     expect(extractBlockedBy("Depends on #42")).toEqual([42]);
     expect(extractBlockedBy("Dependencies: After #7, #9")).toEqual([7, 9]);
     expect(extractBlockedBy(MARKKY_STYLE_BODY)).toEqual([875, 903]);
+  });
+
+  it("extracts the hyphenated dependency chain used by epic #1019 bodies", () => {
+    const body = ["Parent: #1019", "Blocked-by: #1020", "", "## Why", "Some prose."].join("\n");
+    expect(extractBlockedBy(body)).toEqual([1020]);
   });
 
   it("ignores prose that merely mentions issues", () => {

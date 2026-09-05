@@ -8,9 +8,14 @@
  * ordering the extraction missed.
  */
 
-/** Line-leading keywords that mark an issue as waiting on other issues. */
+/**
+ * Line-leading keywords that mark an issue as waiting on other issues.
+ * `blocked[\s-]+by` also matches the hyphenated `Blocked-by:` form
+ * (markky epic #1019 authored its dependency lines that way and the
+ * extractor silently dropped them, producing bogus parallel-safe picks).
+ */
 const BLOCKED_BY_LINE_RE =
-  /^\s*(?:[-*•]\s*)?(?:\*\*)?\s*(?:blocked\s+by|after|depends?\s+on|dependenc(?:y|ies))\b(?=\s*[:#])/i;
+  /^\s*(?:[-*•]\s*)?(?:\*\*)?\s*(?:blocked[\s-]+by|after|depends?\s+on|dependenc(?:y|ies))\b(?=\s*[:#])/i;
 
 /** Line-leading keywords that mark container (umbrella/parent) references. */
 const ANCESTRY_LINE_RE = /^\s*(?:[-*•]\s*)?(?:\*\*)?\s*(?:umbrella|parent)\b(?=\s*[:#])/i;
