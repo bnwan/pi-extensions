@@ -3,6 +3,7 @@ import { Type } from "typebox";
 
 import { runEpicCheck, teardownIssue } from "./check";
 import { runEpicPipeline } from "./pipeline";
+import { resolveProjectDir } from "./projectDir";
 import { spawnPick } from "./spawn";
 
 const PICKS_DESCRIPTION = [
@@ -11,6 +12,14 @@ const PICKS_DESCRIPTION = [
   "the parallel-safe NEXT UP picks (hard refuse on file overlap, skip in-flight/blocked), and patch the epic's",
   "living-plan status comment. Returns the full report. Runs gh/git/herdr — takes a few seconds.",
 ].join(" ");
+
+/** Shared optional parameter: run the tool against another repo than the session cwd. */
+const PROJECT_DIR_PARAM = Type.String({
+  description:
+    "Path to the project root — the repo whose epic is being coordinated. " +
+    "Defaults to the session's working directory; pass it when the session was " +
+    "started outside the repo (e.g. herdr launched from home).",
+});
 
 export default function epicNextExtension(pi: ExtensionAPI) {
   // ── epic_next_picks — the deterministic coordinator run (skill steps 1–5 + 7) ──
@@ -53,6 +62,7 @@ export default function epicNextExtension(pi: ExtensionAPI) {
       dry_run: Type.Optional(
         Type.Boolean({ description: "Compute the report without patching the plan comment" }),
       ),
+      project_dir: Type.Optional(PROJECT_DIR_PARAM),
     }),
     async execute(_toolCallId, params, _signal, onUpdate, ctx) {
       onUpdate?.({
@@ -61,7 +71,7 @@ export default function epicNextExtension(pi: ExtensionAPI) {
       });
       const result = runEpicPipeline({
         epic: params.epic_number,
-        cwd: ctx.cwd,
+        cwd: resolveProjectDir(params, ctx.cwd),
         cap: params.cap,
         extraFiles: params.extra_files,
         extraBlockedBy: params.extra_blocked_by?.map((e) => ({ issue: e.issue, blockedBy: e.blocked_by })),
@@ -104,6 +114,7 @@ export default function epicNextExtension(pi: ExtensionAPI) {
       base_branch: Type.Optional(
         Type.String({ description: "Base branch for the issue worktree (default main)" }),
       ),
+      project_dir: Type.Optional(PROJECT_DIR_PARAM),
     }),
     async execute(_toolCallId, params, _signal, onUpdate, ctx) {
       const direction = params.direction;
@@ -112,7 +123,7 @@ export default function epicNextExtension(pi: ExtensionAPI) {
       }
       const record = spawnPick({
         issue: params.issue_number,
-        cwd: ctx.cwd,
+        cwd: resolveProjectDir(params, ctx.cwd),
         gate: params.gate,
         remaining: params.remaining,
         direction,
@@ -150,9 +161,11 @@ export default function epicNextExtension(pi: ExtensionAPI) {
       "Use epic_check when the user asks to check epic progress or on any epic-next re-invocation before handling completions.",
       "For an idle/done agent, read its recent output via `herdr agent read <name> --source recent-unwrapped --lines 120` in bash for its result summary.",
     ],
-    parameters: Type.Object({}),
-    async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-      const rows = runEpicCheck(ctx.cwd);
+    parameters: Type.Object({
+      project_dir: Type.Optional(PROJECT_DIR_PARAM),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const rows = runEpicCheck(resolveProjectDir(params, ctx.cwd));
       const lines =
         rows.length === 0
           ? ["No in-flight epic work found (no imp-* agents, issue worktrees, or open issue PRs)."]
@@ -176,9 +189,10 @@ export default function epicNextExtension(pi: ExtensionAPI) {
     ],
     parameters: Type.Object({
       issue_number: Type.Number({ description: "Merged issue number to tear down" }),
+      project_dir: Type.Optional(PROJECT_DIR_PARAM),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const result = teardownIssue(params.issue_number, ctx.cwd);
+      const result = teardownIssue(params.issue_number, resolveProjectDir(params, ctx.cwd));
       pi.appendEntry("epic-next:teardown", { issue: params.issue_number, ...result });
       const lines = [
         `Tore down #${params.issue_number}:`,
@@ -199,8 +213,8 @@ export default function epicNextExtension(pi: ExtensionAPI) {
   // ── /epic-check — interactive status without an LLM round-trip ──
   pi.registerCommand("epic-check", {
     description: "Show live status of in-flight epic agents, worktrees, and PRs",
-    handler: async (_args, ctx) => {
-      const rows = runEpicCheck(ctx.cwd);
+    handler: async (args, ctx) => {
+      const rows = runEpicCheck(resolveProjectDir({ project_dir: args }, ctx.cwd));
       const text =
         rows.length === 0
           ? "No in-flight epic work found."
