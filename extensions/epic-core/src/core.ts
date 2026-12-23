@@ -166,6 +166,9 @@ export function coreLabel(address: string, labels: string[]): void {
  * the tail must be requested explicitly. "" when the terminal is gone.
  */
 export function coreRead(address: string, lines: number): string {
+  if (!Number.isInteger(lines) || lines < 0) {
+    throw new Error(`coreRead lines must be a non-negative integer (got ${lines})`);
+  }
   const result = shell(["hc", "read", address, "--lines", String(lines)]);
   return result.exitCode === 0 ? stripAnsi(result.stdout) : "";
 }
@@ -196,9 +199,11 @@ export function coreGet(address: string): CoreTerminal | null {
 
 /**
  * Pure name→address resolver over an already-fetched terminal list: the
- * first terminal whose name matches, constrained to the `<machine>/` address
- * prefix when a machine is given (local terminals have unprefixed addresses,
- * so callers targeting the local core omit the machine).
+ * first terminal whose name matches, constrained to the queried core —
+ * `<machine>/`-prefixed addresses when a machine is given (e.g. `vps`),
+ * unprefixed (local-only) addresses when it is omitted. The omitted case is
+ * consistent with `coreRun`: no machine = spawn on the local core, so a
+ * same-named terminal on another machine never answers a local query.
  */
 export function findAddress(
   terminals: CoreTerminal[],
@@ -206,7 +211,16 @@ export function findAddress(
   machine?: string,
 ): string | null {
   for (const terminal of terminals) {
-    if (terminal.name === name && (machine === undefined || terminal.address.startsWith(`${machine}/`))) {
+    if (terminal.name !== name) {
+      continue;
+    }
+    if (machine === undefined) {
+      if (!terminal.address.includes("/")) {
+        return terminal.address;
+      }
+      continue;
+    }
+    if (terminal.address.startsWith(`${machine}/`)) {
       return terminal.address;
     }
   }

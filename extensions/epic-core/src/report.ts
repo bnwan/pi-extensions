@@ -24,7 +24,7 @@ export function buildReport(input: ReportInput): string {
   const { picks } = input;
   const lines: string[] = [];
 
-  lines.push(`EPIC #${input.epic} — epic-next (synced ${input.syncedAt}, ${input.ownerRepo})`);
+  lines.push(`EPIC #${input.epic} — epic-core (synced ${input.syncedAt}, ${input.ownerRepo})`);
   lines.push(
     picks.inFlight.length > 0
       ? `IN_FLIGHT: ${picks.inFlight.map((f) => `#${f.number} (${f.reason})`).join(", ")}`
@@ -98,7 +98,7 @@ export function buildReport(input: ReportInput): string {
  * above it is refreshed every run; this section is a snapshot.
  */
 export function buildStableReference(picks: PicksResult, conflicts: ConflictPair[]): string {
-  const lines: string[] = ["## epic-next execution plan (stable reference)", ""];
+  const lines: string[] = ["## epic-core execution plan (stable reference)", ""];
 
   if (picks.blocked.length > 0) {
     lines.push("### Blocked chains");
@@ -116,6 +116,6 @@ export function buildStableReference(picks: PicksResult, conflicts: ConflictPair
     lines.push("");
   }
 
-  lines.push("Recomputed from live state on every epic-next run — do not hand-edit.");
+  lines.push("Recomputed from live state on every epic-core run — do not hand-edit.");
   return lines.join("\n");
 }
