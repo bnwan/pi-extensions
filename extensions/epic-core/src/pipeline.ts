@@ -92,8 +92,9 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
   const worktrees = parseGitWorktreeList(
     shellOrThrow(["git", "worktree", "list", "--porcelain"], options.cwd),
   );
-  const coreTerminals = isCoreEnv() ? coreLs() : [];
-  if (!isCoreEnv()) {
+  const coreEnv = isCoreEnv();
+  const coreTerminals = coreEnv ? coreLs() : [];
+  if (!coreEnv) {
     notes.push(
       "core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked",
     );

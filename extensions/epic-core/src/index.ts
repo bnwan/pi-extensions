@@ -181,7 +181,7 @@ export default function epicCoreApplication(pi: ExtensionAPI) {
       project_dir: Type.Optional(PROJECT_DIR_PARAM),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const rows = await runEpicCheck(resolveProjectDir(params, ctx.cwd));
+      const rows = runEpicCheck(resolveProjectDir(params, ctx.cwd));
       const lines = checkReportLines(rows);
       return {
         content: [{ type: "text", text: lines.join("\n") }],
@@ -194,10 +194,11 @@ export default function epicCoreApplication(pi: ExtensionAPI) {
   pi.registerCommand("epic-check", {
     description: "Show live status of in-flight epic agents, worktrees, and PRs on herdr-core",
     handler: async (args, ctx) => {
-      const rows = await runEpicCheck(resolveProjectDir({ project_dir: args }, ctx.cwd));
+      const rows = runEpicCheck(resolveProjectDir({ project_dir: args }, ctx.cwd));
       ctx.ui.notify(checkReportLines(rows).join("\n"), "info");
     },
   });
+
   // ── epic_spawn — spawn one pick as a pi agent in a core terminal (skill step 6) ──
   pi.registerTool({
     name: "epic_spawn",

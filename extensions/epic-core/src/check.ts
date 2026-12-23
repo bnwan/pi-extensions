@@ -23,7 +23,7 @@ import type { CheckRow } from "./types";
  * terminal source is simply empty (the `herdrAgentList` soft-fail analog);
  * `coreLs()` itself stays loud — it throws when hc fails.
  */
-export async function runEpicCheck(cwd: string): Promise<CheckRow[]> {
+export function runEpicCheck(cwd: string): CheckRow[] {
   const terminals = isCoreEnv() ? coreLs() : [];
   const worktrees = parseGitWorktreeList(
     shellOrThrow(["git", "worktree", "list", "--porcelain"], cwd),
