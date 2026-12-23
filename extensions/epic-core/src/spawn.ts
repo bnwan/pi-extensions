@@ -1,5 +1,5 @@
 import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
-import { coreFind, coreLabelSoft, coreRun, coreSend, isCoreEnv, runArgv, stopTerminal, type StopTerminalOptions } from "./core";
+import { coreFind, coreGet, coreLabelSoft, coreRun, coreSend, isCoreEnv, runArgv, stopTerminal, type StopTerminalOptions } from "./core";
 import { buildIssueBranch, buildIssueWorktreePath, parseGitWorktreeList, repoNameFromRoot } from "./git";
 import { buildSpawnPrompt } from "./prompts";
 import { shell, shellOrThrow } from "./shell";
@@ -139,6 +139,7 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
     // remove the worktree and delete the branch — NEVER while the agent is
     // still running (its cwd is the worktree; deleting it destroys live work).
     const message = error instanceof Error ? error.message : String(error);
+    let leftoverNote: string | null = null;
     if (terminalAddress === null) {
       // hc run may have created the terminal but failed to hand back a parsable
       // record, or a leftover imp-<n> blocks the name — the rollback contract
@@ -149,6 +150,19 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
       } catch {
         // Resolution failure tolerated; the message below just omits the
         // terminal part — a failed hc ls is never a rollback lie.
+      }
+      if (terminalAddress !== null) {
+        // Same cwd guard as teardown: never stop a terminal merely because it
+        // shares the imp-<n> name — only one actually sitting in the worktree
+        // we just created belongs to this spawn (Decision 5).
+        const candidate = coreGet(terminalAddress);
+        if (candidate === null) {
+          leftoverNote = `leftover ${agent} terminal (${terminalAddress}) is gone — nothing to stop`;
+          terminalAddress = null;
+        } else if (candidate.cwd !== worktree) {
+          leftoverNote = `leftover ${agent} terminal ${terminalAddress} at ${candidate.cwd || "(unreportable cwd)"} is not this spawn's worktree — left alone`;
+          terminalAddress = null;
+        }
       }
     }
     const stop = terminalAddress !== null ? await stopTerminal(terminalAddress, options.stop) : null;
@@ -177,6 +191,7 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
           }`;
     const notes =
       stopNotes.length > 0 ? `\nTerminal stop notes: ${stopNotes.join("; ")}` : "";
-    throw new Error(`${message}\n${rollback}${notes}`);
+    const leftover = leftoverNote !== null ? `\nRollback note: ${leftoverNote}` : "";
+    throw new Error(`${message}\n${rollback}${notes}${leftover}`);
   }
 }
