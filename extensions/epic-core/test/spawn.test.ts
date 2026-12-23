@@ -236,6 +236,24 @@ describe("spawnPick — labels (Decision 8 + CALL-3: opportunistic when epic is 
   });
 });
 
+describe("spawnPick — label failure is non-fatal (labels are optional metadata, CALL-3)", () => {
+  it("keeps the running agent and surfaces a note instead of rolling back when hc label fails", async () => {
+    // Registered FIRST: labeling fails after the agent was already prompted.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "label", () => harness.fail("label rejected"));
+    givenSpawnableRepo();
+    const notes: string[] = [];
+
+    const record = await spawnPick({ issue: ISSUE, cwd: REPO_ROOT, epic: 1, notify: (m) => notes.push(m) });
+
+    // The agent stays alive (terminal kept, worktree/branch kept), the failure
+    // is surfaced — a cosmetic label never rolls a working spawn back.
+    expect(record.terminal).toBe(ADDRESS);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && ["kill", "rm"].includes(c.cmd[1]!))).toBe(false);
+    expect(harness.calls.some((c) => c.cmd[0] === "git" && c.cmd[1] === "worktree" && c.cmd[2] === "remove")).toBe(false);
+    expect(notes.some((m) => /hc label failed for/.test(m))).toBe(true);
+  });
+});
+
 describe("spawnPick — rollback on hc run failure", () => {
   it("removes the worktree and deletes the branch, leaving nothing behind", async () => {
     // hc run fails (e.g. the name is taken on that core) — registered FIRST so
