@@ -195,6 +195,48 @@ describe("spawnPick — dry_run (Decision 8: print the exact hc calls, mutate no
   });
 });
 
+describe("spawnPick — rollback message honesty", () => {
+  it("says ATTEMPTED when the terminal stop left notes, never plain 'stopped'", async () => {
+    // Registered FIRST: send fails, kill succeeds, rm fails → stopTerminal notes.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "send", () => harness.fail("send failed"));
+    let killed = false;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        return harness.ok("");
+      },
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () =>
+        harness.ok(
+          killed
+            ? terminalRecord({ state: "finished", status: null, turn: 1 })
+            : terminalRecord(),
+        ),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "rm", () => harness.fail("rm rejected"));
+    harness.respond(
+      (cmd) =>
+        (cmd[0] === "git" && cmd[1] === "branch" && cmd[2] === "-D") ||
+        (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "remove"),
+      () => harness.ok(""),
+    );
+    givenSpawnableRepo();
+
+    const message = await spawnPick({ issue: ISSUE, cwd: REPO_ROOT }).catch((e) =>
+      e instanceof Error ? e.message : String(e),
+    );
+    expect(message).toMatch(
+      /send failed\nRolled back: attempted to stop terminal vps\/t9, removed worktree \/repo-issue-7 and deleted branch repo\/issue-7\.\nTerminal stop notes: hc rm failed for vps\/t9/,
+    );
+    // The unqualified claim must not appear anywhere in the message.
+    expect(message).not.toMatch(/stopped terminal/);
+    expect(message).toMatch(/attempted to stop terminal vps\/t9/);
+  });
+});
+
 describe("spawnPick — rollback after a successful hc run (kill → poll → rm)", () => {
   it("stops the terminal (rm only once finished) and removes worktree + branch when hc send fails", async () => {
     // Registered FIRST: hc send fails after the agent started.
