@@ -120,11 +120,42 @@ export function repoNameFromRoot(repoRoot: string): string {
  * keyed off the main root, not the worktree it happens to be in.
  * For a normal repo `git-common-dir` resolves to `<root>/.git`; for a linked
  * worktree it resolves to `<mainRoot>/.git`; a bare repo's common dir IS the
- * repo directory, returned as-is (no orchestrators run there).
+ * repo directory, returned as-is (no orchestrators run there). Limitation:
+ * a repo with a separate git dir (`--separate-git-dir`) is not normalized —
+ * its common dir is not `<root>/.git`, so the bare branch would return the
+ * git dir; no supported flow runs an orchestrator in such a checkout.
  * (`git rev-parse` runs with `cwd` as its working directory — the path it
  * prints is relative to that same cwd, so resolving against `cwd` is exact
  * for every output form: `.git`, `../../.git`, or absolute.)
  */
+/**
+ * Whether a terminal's cwd IS the worktree (or a subdirectory of it, modulo
+ * a trailing slash or physical/logical aliasing) — the ONE predicate both
+ * attribution (issueFromTerminalCwd) and teardown's stop guard use, so
+ * "attributable in the check" and "stoppable in teardown" can never disagree
+ * about a live agent's worktree (round 5 MAJOR).
+ */
+export function cwdIsWorktree(cwd: string, worktree: string): boolean {
+  const trimmed = cwd.replace(/\/+$/, "");
+  const expected = worktree.replace(/\/+$/, "");
+  if (trimmed === "") {
+    return false;
+  }
+  if (trimmed === expected) {
+    return true;
+  }
+  if (trimmed.startsWith(`${expected}/`)) {
+    return true;
+  }
+  try {
+    return realpathSync(trimmed) === realpathSync(expected);
+  } catch {
+    // One side does not exist (or realpath failed) — the string comparisons
+    // above are the verdict.
+  }
+  return false;
+}
+
 export function mainRepoRootFromCommonDir(commonDir: string, cwd: string): string {
   const resolved = resolve(cwd, commonDir);
   return basename(resolved) === ".git" ? dirname(resolved) : resolved;
@@ -151,30 +182,16 @@ export function mainRepoRoot(shell: (cmd: string[]) => string, cwd: string): str
  * closed — a false "in flight" silently suppresses a pick).
  */
 export function issueFromTerminalCwd(cwd: string, mainRoot: string, repoName: string): number | null {
-  const trimmed = cwd.replace(/\/+$/, "");
   const root = mainRoot.replace(/\/+$/, "");
-  if (trimmed === "" || trimmed === root) {
+  if (cwd === "" || cwd.replace(/\/+$/, "") === root) {
     return null;
   }
-  const issue = issueFromWorktreePath(trimmed);
+  const issue = issueFromWorktreePath(cwd.replace(/\/+$/, ""));
   if (issue === null) {
     return null;
   }
   // The worktree spawn creates is a SIBLING of the MAIN repo root — resolved
   // so it compares equal to the paths `git worktree list` and hc report.
   const expected = buildIssueWorktreePath(root, repoName, issue);
-  if (trimmed === expected || trimmed.startsWith(`${expected}/`)) {
-    return issue;
-  }
-  // Tolerate physical-vs-logical path differences (macOS /private/tmp vs
-  // /tmp): when both exist, compare their real paths.
-  try {
-    if (realpathSync(trimmed) === realpathSync(expected)) {
-      return issue;
-    }
-  } catch {
-    // One side does not exist (or realpath failed) — the string comparison
-    // above is the verdict.
-  }
-  return null;
+  return cwdIsWorktree(cwd, expected) ? issue : null;
 }

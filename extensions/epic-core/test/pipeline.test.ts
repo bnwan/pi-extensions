@@ -77,6 +77,13 @@ const SYNCED_AT = "2026-12-24T00:00:00.000Z";
  * non-imp terminal's worktree path (the cwd fallback).
  */
 function givenEpicRepo(): void {
+// Round 4 (mock fidelity): distinguish the rev-parse subcommands — the
+  // common dir comes back as the RELATIVE form (".git"), so mainRepoRoot's
+  // resolution is genuinely exercised.
+  harness.respond(
+    (cmd) => cmd[0] === "git" && cmd[1] === "rev-parse" && cmd[2] === "--git-common-dir",
+    () => harness.ok(".git"),
+  );
   harness.respond((cmd) => cmd[0] === "git" && cmd[1] === "rev-parse", () => harness.ok(REPO_ROOT));
   harness.respond((cmd) => cmd[0] === "git" && cmd[1] === "config" && cmd[2] === "--get", () =>
     harness.ok(REMOTE_URL),
@@ -208,6 +215,31 @@ describe("runEpicPipeline — core state inputs", () => {
     );
     // No hc invocation at all outside a core (the env check short-circuits).
     expect(harness.calls.some((c) => c.cmd[0] === "hc")).toBe(false);
+  });
+
+  it("notes a terminal whose name and cwd disagree (same visibility as runEpicCheck)", () => {
+    process.env.HC_SCOPE = "test-core";
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "--version", () => harness.ok("hc 0.1.23"));
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(
+        JSON.stringify({
+          hidden_finished: 0,
+          machines: [],
+          terminals: [
+            { address: "t8", name: "imp-3", cwd: "/repo-issue-9", state: "live", status: "working", turn: 1 },
+          ],
+        }),
+      ),
+    );
+    givenEpicRepo();
+    givenComments("");
+
+    const result = runEpicPipeline({ epic: 1, cwd: REPO_ROOT, dryRun: true });
+
+    expect(result.picks.inFlight).toEqual([{ number: 2, reason: "open PR #12 (repo/issue-2)" }]);
+    expect(result.notes).toEqual([
+      expect.stringMatching(/terminal imp-3 at \/repo-issue-9 name\/cwd disagree — skipped/),
+    ]);
   });
 
   it("says what a finished agent's outcome is in the in-flight reason (round 3: never read as idle)", () => {

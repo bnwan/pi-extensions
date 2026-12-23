@@ -5,6 +5,7 @@ import {
   buildIssueWorktreePath,
   issueFromBranch,
   issueFromTerminalCwd,
+  cwdIsWorktree,
   mainRepoRoot,
   parseGitWorktreeList,
   parseOwnerRepo,
@@ -88,8 +89,6 @@ export function runEpicCheck(
   const repoName = repoNameFromRoot(mainRoot);
 
   const rows = new Map<number, CheckRow>();
-  const matchedLabels = new Map<string, Record<string, string>>();
-  const ownerAgentNames = new Map<string, string>();
   const touch = (issue: number): CheckRow => {
     let row = rows.get(issue);
     if (!row) {
@@ -265,7 +264,7 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
       );
       stoppedTerminal = address;
       terminalStillLive = true;
-    } else if (terminal.cwd === worktree) {
+    } else if (cwdIsWorktree(terminal.cwd, worktree)) {
       const stop = await stopTerminal(address, options?.stop);
       notes.push(...stop.notes);
       stoppedTerminal = address;

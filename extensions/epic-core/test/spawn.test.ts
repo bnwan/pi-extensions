@@ -86,6 +86,13 @@ function terminalRecord(overrides: Record<string, unknown> = {}): string {
 
 /** Responders for a repo where the happy-path spawn can run. */
 function givenSpawnableRepo(): void {
+// Round 4 (mock fidelity): distinguish the rev-parse subcommands — the
+  // common dir comes back as the RELATIVE form (".git"), so mainRepoRoot's
+  // resolution is genuinely exercised.
+  harness.respond(
+    (cmd) => cmd[0] === "git" && cmd[1] === "rev-parse" && cmd[2] === "--git-common-dir",
+    () => harness.ok(".git"),
+  );
   harness.respond((cmd) => cmd[0] === "git" && cmd[1] === "rev-parse", () => harness.ok(REPO_ROOT));
   harness.respond(
     (cmd) => cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "list",

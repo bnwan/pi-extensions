@@ -147,7 +147,12 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
     }
     const namedIssue = terminal.name?.match(/^imp-(\d+)$/);
     if (namedIssue !== undefined && namedIssue !== null && Number(namedIssue[1]) !== issue) {
-      continue; // name and cwd disagree — cannot attribute to this repo
+      // Same visibility as runEpicCheck (round 5): a silently dropped
+      // terminal reads as "no in-flight work at all".
+      notes.push(
+        `terminal ${terminal.name ?? terminal.address} at ${terminal.cwd || "(unreportable cwd)"} name/cwd disagree — skipped`,
+      );
+      continue;
     }
     if (!inFlightMap.has(issue)) {
       // surface the resolved state in the reason (Decision 8: a crashed agent

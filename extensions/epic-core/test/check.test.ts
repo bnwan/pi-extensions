@@ -357,6 +357,28 @@ describe("runEpicCheck", () => {
     expect(row1?.terminals.map((t) => t.address)).toEqual(["vps/t9", "vps/t1", "t5"]);
   });
 
+  it("notes a terminal whose name and cwd disagree instead of dropping it silently (round 5)", async () => {
+    // imp-3 named but sitting in issue-9's worktree: the cwd wins the
+    // attribution (pipeline parity) — the imp-3 name is NOT this issue's
+    // agent, so it does not join the issue-9 row, but the skip is visible.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(
+        lsOutput([
+          { address: "t8", name: "imp-3", cwd: "/repo-issue-9", state: "live", status: "working", turn: 1 },
+        ]),
+      ),
+    );
+    givenEmptyRepoSignals();
+    const notes: string[] = [];
+
+    const rows = runEpicCheck(REPO_ROOT, { onNote: (message) => notes.push(message) });
+
+    expect(rows).toHaveLength(0);
+    expect(notes).toEqual([
+      expect.stringMatching(/terminal imp-3 at \/repo-issue-9 name\/cwd disagree — skipped/),
+    ]);
+  });
+
   it("never attributes another repo's imp-<n> terminal to this repo's issue (repo-scoped rows)", async () => {
     // Round 2 MAJOR: `hc ls --all` is machine- and project-wide. A sibling
     // repo's imp-7 (cwd /other/repo-issue-7) belongs to THAT repo — it must
