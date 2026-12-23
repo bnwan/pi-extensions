@@ -68,11 +68,14 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
     notify("DRY RUN — no worktree or terminal will be created:");
     notify(`  git worktree add -b ${branch} ${worktree} ${base}`);
     notify(`  ${runArgv({ name: agent, cwd: worktree, argv: ["pi", "--approve"], machine: options.machine }).join(" ")}`);
-    notify(`  hc send ${agent} <implementer prompt for #${options.issue}>`);
+    // The real send/label address the terminal by the address hc run returns
+    // (Decision 7 amended — sending to a name fails in hc), so the plan prints
+    // the <address> placeholder those calls fill in.
+    notify("  hc send <address> <implementer prompt for #" + options.issue + ">");
     if (options.epic !== undefined) {
-      notify(`  hc label ${agent} epic=${options.epic} issue=${options.issue}`);
+      notify(`  hc label <address> epic=${options.epic} issue=${options.issue}`);
     }
-    notify("  (send/label address the terminal address resolved from hc run, not the agent name)");
+    notify("  (<address> is the terminal address resolved from hc run's output)");
     return {
       issue: options.issue,
       agent,
