@@ -95,7 +95,18 @@ beforeEach(() => {
   harness.reset();
   process.env.HC_SCOPE = "test-core";
   harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "--version", () => harness.ok("hc 0.1.23"));
-  harness.respond((cmd) => cmd[0] === "git" && cmd[1] === "rev-parse", () => harness.ok(REPO_ROOT));
+  // Round 4 (mock fidelity): distinguish the rev-parse subcommands — the
+  // common dir comes back as the RELATIVE form (".git" from the repo root,
+  // as real git prints it), so mainRepoRoot's resolution is genuinely
+  // exercised instead of being masked by an always-absolute reply.
+  harness.respond(
+    (cmd) => cmd[0] === "git" && cmd[1] === "rev-parse" && cmd[2] === "--git-common-dir",
+    () => harness.ok(".git"),
+  );
+  harness.respond(
+    (cmd) => cmd[0] === "git" && cmd[1] === "rev-parse",
+    () => harness.ok(REPO_ROOT),
+  );
   harness.respond((cmd) => cmd[0] === "git" && cmd[1] === "config" && cmd[2] === "--get", () =>
     harness.ok(REMOTE_URL),
   );
@@ -143,7 +154,7 @@ describe("runEpicCheck", () => {
         branch: "repo/issue-5",
         pr: 15,
         labels: null,
-        terminals: [{ address: "vps/t7", state: "live", status: "working", turn: 0, labels: null }],
+        terminals: [{ name: "imp-5", address: "vps/t7", state: "live", status: "working", turn: 0, labels: null }],
       },
     ]);
   });
@@ -171,7 +182,7 @@ describe("runEpicCheck", () => {
         branch: null,
         pr: null,
         labels: { "herdr.seen": "1" },
-        terminals: [{ address: "vps/t4", state: "finished", status: "finished(exit 0)", turn: 1, labels: { "herdr.seen": "1" } }],
+        terminals: [{ name: "imp-9", address: "vps/t4", state: "finished", status: "finished(exit 0)", turn: 1, labels: { "herdr.seen": "1" } }],
       },
     ]);
     expect(harness.calls.some((c) => c.cmd.join(" ") === "hc get vps/t4 --json")).toBe(true);
@@ -210,7 +221,7 @@ describe("runEpicCheck", () => {
         branch: null,
         pr: null,
         labels: { epic: "1", issue: "4" },
-        terminals: [{ address: "t3", state: "finished", status: "finished(exit 1)", turn: 2, labels: { epic: "1", issue: "4" } }],
+        terminals: [{ name: "imp-4", address: "t3", state: "finished", status: "finished(exit 1)", turn: 2, labels: { epic: "1", issue: "4" } }],
       },
     ]);
   });
@@ -235,7 +246,7 @@ describe("runEpicCheck", () => {
         branch: null,
         pr: null,
         labels: null,
-        terminals: [{ address: "t3", state: "finished", status: "finished(exit ?)", turn: null, labels: null }],
+        terminals: [{ name: "imp-6", address: "t3", state: "finished", status: "finished(exit ?)", turn: null, labels: null }],
       },
     ]);
   });
@@ -311,9 +322,9 @@ describe("runEpicCheck", () => {
       pr: null,
       labels: null,
       terminals: [
-        { address: "vps/t9", state: "live", status: "working", turn: 3, labels: null },
-        { address: "vps/t1", state: "live", status: "idle", turn: 5, labels: null },
-        { address: "t5", state: "finished", status: "finished(exit 0)", turn: 0, labels: { "herdr.seen": "1" } },
+        { name: "imp-1", address: "vps/t9", state: "live", status: "working", turn: 3, labels: null },
+        { name: "imp-1", address: "vps/t1", state: "live", status: "idle", turn: 5, labels: null },
+        { name: "imp-1", address: "t5", state: "finished", status: "finished(exit 0)", turn: 0, labels: { "herdr.seen": "1" } },
       ],
     });
     expect(rows.find((r) => r.issue === 2)).toMatchObject({ status: "done", terminal: "t2" });
@@ -370,7 +381,7 @@ describe("runEpicCheck", () => {
       status: "working",
       terminal: "t1",
       turn: 4,
-      terminals: [{ address: "t1", state: "live", status: "working", turn: 4, labels: null }],
+      terminals: [{ name: "imp-9", address: "t1", state: "live", status: "working", turn: 4, labels: null }],
     });
   });
 
@@ -408,8 +419,8 @@ describe("runEpicCheck", () => {
         pr: null,
         labels: null,
         terminals: [
-          { address: "vps/t6", state: "live", status: "working", turn: 0, labels: null },
-          { address: "t4", state: "finished", status: "finished(exit 1)", turn: 2, labels: { epic: "1", issue: "3" } },
+          { name: "imp-3", address: "vps/t6", state: "live", status: "working", turn: 0, labels: null },
+          { name: "imp-3", address: "t4", state: "finished", status: "finished(exit 1)", turn: 2, labels: { epic: "1", issue: "3" } },
         ],
       },
     ]);
@@ -511,7 +522,7 @@ describe("runEpicCheck", () => {
       branch: null,
       pr: null,
       labels: null,
-      terminals: [{ address: "vps/t8", state: "live", status: "blocked", turn: 0, labels: null }],
+      terminals: [{ name: "imp-12", address: "vps/t8", state: "live", status: "blocked", turn: 0, labels: null }],
     });
 
   });
@@ -599,7 +610,7 @@ describe("formatCheckRow", () => {
         branch: "r/issue-4",
         pr: null,
         labels: null,
-        terminals: [{ address: "vps/t7", state: "live", status: "working", turn: 0, labels: null }],
+        terminals: [{ name: "imp-4", address: "vps/t7", state: "live", status: "working", turn: 0, labels: null }],
       }),
     ).toBe("#4: agent imp-4 [working turn 3] (terminal vps/t7) worktree r/issue-4");
   });
@@ -616,7 +627,7 @@ describe("formatCheckRow", () => {
         branch: null,
         pr: 21,
         labels: null,
-        terminals: [{ address: "t3", state: "live", status: "blocked", turn: 1, labels: null }],
+        terminals: [{ name: "imp-9", address: "t3", state: "live", status: "blocked", turn: 1, labels: null }],
       }),
     ).toBe("#9: agent imp-9 [blocked turn 1] (terminal t3) open PR #21");
   });
@@ -638,7 +649,7 @@ describe("formatCheckRow", () => {
         terminal: "t9",
         turn: 1,
         ...base,
-        terminals: [{ address: "t9", state: "live", status: "done", turn: 1, labels: null }],
+        terminals: [{ name: "imp-1", address: "t9", state: "live", status: "done", turn: 1, labels: null }],
       }),
     ).toBe("#1: agent imp-1 [done] (terminal t9)");
     expect(
@@ -649,7 +660,7 @@ describe("formatCheckRow", () => {
         terminal: "t5",
         turn: 2,
         ...base,
-        terminals: [{ address: "t5", state: "finished", status: "finished(exit 1)", turn: 2, labels: null }],
+        terminals: [{ name: "imp-2", address: "t5", state: "finished", status: "finished(exit 1)", turn: 2, labels: null }],
       }),
     ).toBe("#2: agent imp-2 [finished exit 1] (terminal t5)");
     expect(
@@ -660,7 +671,7 @@ describe("formatCheckRow", () => {
         terminal: "t5",
         turn: null,
         ...base,
-        terminals: [{ address: "t5", state: "live", status: null, turn: null, labels: null }],
+        terminals: [{ name: "imp-3", address: "t5", state: "live", status: null, turn: null, labels: null }],
       }),
     ).toBe("#3: agent imp-3 [unknown] (terminal t5)");
   });
@@ -677,7 +688,7 @@ describe("formatCheckRow", () => {
         branch: null,
         pr: 16,
         labels: { epic: "1", issue: "4" },
-        terminals: [{ address: "vps/t4", state: "finished", status: "finished(exit 0)", turn: 1, labels: { epic: "1", issue: "4" } }],
+        terminals: [{ name: "imp-4", address: "vps/t4", state: "finished", status: "finished(exit 0)", turn: 1, labels: { epic: "1", issue: "4" } }],
       }),
     ).toBe("#4: agent imp-4 [finished exit 0] (terminal vps/t4) labels epic=1 issue=4 open PR #16");
   });
@@ -712,9 +723,9 @@ describe("formatCheckRow", () => {
         pr: null,
         labels: null,
         terminals: [
-          { address: "vps/t9", state: "live", status: "working", turn: 3, labels: null },
-          { address: "vps/t1", state: "live", status: "idle", turn: 5, labels: null },
-          { address: "t5", state: "finished", status: "finished(exit 1)", turn: 0, labels: null },
+          { name: "imp-7", address: "vps/t9", state: "live", status: "working", turn: 3, labels: null },
+          { name: "imp-7", address: "vps/t1", state: "live", status: "idle", turn: 5, labels: null },
+          { name: "imp-7", address: "t5", state: "finished", status: "finished(exit 1)", turn: 0, labels: null },
         ],
       }),
     ).toBe(

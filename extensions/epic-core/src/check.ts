@@ -5,7 +5,7 @@ import {
   buildIssueWorktreePath,
   issueFromBranch,
   issueFromTerminalCwd,
-  mainRepoRootFromCommonDir,
+  mainRepoRoot,
   parseGitWorktreeList,
   parseOwnerRepo,
   repoNameFromRoot,
@@ -84,10 +84,7 @@ export function runEpicCheck(
   // The terminal-attribution gate keys off the MAIN repo's worktree layout:
   // a shared core serves every worktree, so an orchestrator sitting in an
   // issue worktree resolves the same sibling `<repo>-issue-<n>` paths.
-  const mainRoot = mainRepoRootFromCommonDir(
-    shellOrThrow(["git", "rev-parse", "--git-common-dir"], cwd),
-    cwd,
-  );
+  const mainRoot = mainRepoRoot((cmd) => shellOrThrow(cmd, cwd), cwd);
   const repoName = repoNameFromRoot(mainRoot);
 
   const rows = new Map<number, CheckRow>();
@@ -127,7 +124,12 @@ export function runEpicCheck(
     }
     const named = terminal.name?.match(/^imp-(\d+)$/);
     if (named && Number(named[1]) !== issue) {
-      continue; // name and cwd disagree — cannot be attributed to this repo
+      // A name/cwd disagreement is visible (round 4: a silently dropped
+      // terminal reads as "no in-flight work at all").
+      onNote(
+        `terminal ${terminal.name ?? terminal.address} at ${terminal.cwd || "(unreportable cwd)"} name/cwd disagree — skipped`,
+      );
+      continue;
     }
     const row = touch(issue);
     // Resolve this terminal's own state first; extras only ever APPEND.
@@ -140,16 +142,13 @@ export function runEpicCheck(
     // explicitly so a crashed agent is never read as idle (Decision 8).
     const outcome = terminalOutcome(terminal);
     row.terminals.push({
+      name: terminal.name,
       address: terminal.address,
       state: terminal.state,
       status: outcome.status,
       turn: terminal.turn,
       labels: outcome.labels,
     });
-    if (outcome.labels !== null) {
-      matchedLabels.set(terminal.address, outcome.labels);
-    }
-    ownerAgentNames.set(terminal.address, terminal.name ?? terminal.address);
   }
 
   // One row owner per issue: the most-significant terminal (working >
@@ -163,14 +162,15 @@ export function runEpicCheck(
     }
     row.terminals.sort(bySignificance);
     const owner = row.terminals[0];
-    row.agent = ownerAgentNames.get(owner.address) ?? owner.address;
+    // The owner row IS row.terminals[0] — labels and name are aliases, no
+    // second source of truth for the same value (round 4: the maps the
+    // round-3 flow kept duplicated what the rows already carry).
+    row.agent = owner.name ?? owner.address;
     row.terminal = owner.address;
     row.turn = owner.turn;
     row.status = owner.status;
-    // Labels surface from the owning terminal's get only (Decision 8); other
-    // terminals' labels stay on their own extra rows.
     if (owner.state === "finished") {
-      row.labels = matchedLabels.get(owner.address) ?? null;
+      row.labels = owner.labels;
     }
   }
   for (const worktree of worktrees) {
@@ -232,7 +232,9 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
     );
   }
   const notes: string[] = [];
-  const repoRoot = shellOrThrow(["git", "rev-parse", "--show-toplevel"], cwd);
+  // One shared main-root key with spawn (the worktree to stop/remove lives
+  // where spawn created it, even when this runs from a different worktree).
+  const repoRoot = mainRepoRoot((cmd) => shellOrThrow(cmd, cwd), cwd);
   const repoName = repoNameFromRoot(repoRoot);
   const branch = buildIssueBranch(repoName, issue);
   const worktree = buildIssueWorktreePath(repoRoot, repoName, issue);

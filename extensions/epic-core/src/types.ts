@@ -67,6 +67,8 @@ export type SpawnRecord = {
 };
 
 export type CheckTerminalRow = {
+  /** The terminal's name (`imp-<n>` for epic-spawned agents); null when nameless. */
+  name: string | null;
   /** The address every later lifecycle call must use (never the name). */
   address: string;
   state: "live" | "finished";

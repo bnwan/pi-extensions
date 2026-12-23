@@ -6,6 +6,7 @@ import { coreLs, isCoreEnv } from "./core";
 import { runEpicPipeline } from "./pipeline";
 import { resolveProjectDir } from "./projectDir";
 import { spawnPick } from "./spawn";
+import { statusBracket } from "./format";
 import type { CheckRow } from "./types";
 
 /**
@@ -24,12 +25,6 @@ const PICKS_DESCRIPTION = [
   "compute the parallel-safe NEXT UP picks (hard refuse on file overlap, skip in-flight/blocked), and patch the",
   "epic's living-plan status comment. Returns the full report. Runs gh/git/hc — takes a few seconds.",
 ].join(" ");
-
-/** The bracket text for a resolved status: `finished(exit N)` renders as `finished exit N`. */
-function statusBracket(status: string | null): string {
-  const finished = status?.match(/^finished\(exit (.*)\)$/);
-  return finished ? `finished exit ${finished[1]}` : (status ?? "unknown");
-}
 
 /**
  * One check row, formatted (skill "Monitoring"). While the agent is in

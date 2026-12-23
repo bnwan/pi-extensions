@@ -127,7 +127,7 @@ describe("issueFromTerminalCwd", () => {
     expect(issueFromTerminalCwd("/other/markky-issue-866", MAIN_ROOT, "markky")).toBe(null);
   });
 
-  it("rejects path-prefix collisions with a different issue number", () => {
+  it("extracts the full issue number from a longer worktree name", () => {
     // ...-8667 is a DIFFERENT issue number than -866; the -866 worktree must
     // not absorb it (issueFromWorktreePath extracts the full number).
     expect(issueFromTerminalCwd("/Users/ben/projects/markky-issue-8667", MAIN_ROOT, "markky")).toBe(8667);

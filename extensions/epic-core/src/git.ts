@@ -121,10 +121,24 @@ export function repoNameFromRoot(repoRoot: string): string {
  * For a normal repo `git-common-dir` resolves to `<root>/.git`; for a linked
  * worktree it resolves to `<mainRoot>/.git`; a bare repo's common dir IS the
  * repo directory, returned as-is (no orchestrators run there).
+ * (`git rev-parse` runs with `cwd` as its working directory — the path it
+ * prints is relative to that same cwd, so resolving against `cwd` is exact
+ * for every output form: `.git`, `../../.git`, or absolute.)
  */
 export function mainRepoRootFromCommonDir(commonDir: string, cwd: string): string {
   const resolved = resolve(cwd, commonDir);
   return basename(resolved) === ".git" ? dirname(resolved) : resolved;
+}
+
+/**
+ * One main-root resolution shared by create (spawn), attribute (check +
+ * pipeline) and destroy (teardown) — the three must never disagree about
+ * where `<repo>-issue-<n>` worktrees live, or an orchestrator sitting in an
+ * issue worktree would spawn into a location the checker cannot attribute
+ * (a "free" issue that is actually in flight → double spawn).
+ */
+export function mainRepoRoot(shell: (cmd: string[]) => string, cwd: string): string {
+  return mainRepoRootFromCommonDir(shell(["git", "rev-parse", "--git-common-dir"]), cwd);
 }
 
 /**

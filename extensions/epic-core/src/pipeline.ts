@@ -15,7 +15,7 @@ import { DEFAULT_CAP } from "./constants";
 import {
   issueFromBranch,
   issueFromTerminalCwd,
-  mainRepoRootFromCommonDir,
+  mainRepoRoot,
   parseGitWorktreeList,
   parseOwnerRepo,
   repoNameFromRoot,
@@ -30,6 +30,7 @@ import {
   timelineCrossRefs,
 } from "./github";
 import { coreLs, isCoreEnv, terminalOutcome, type CoreTerminal } from "./core";
+import { statusBracket } from "./format";
 import { extractAncestry, extractBlockedBy, extractFilePaths } from "./issueBody";
 import { computeNextPicks, filesOverlap } from "./picks";
 import { shellOrThrow } from "./shell";
@@ -80,13 +81,9 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
   const notes: string[] = [];
 
   // ── Repo context ─────────────────────────────────────────────────────────
-  const repoRoot = shellOrThrow(["git", "rev-parse", "--show-toplevel"], options.cwd);
-  // The terminal-attribution gate keys off the MAIN repo's worktree layout
-  // (a shared core serves every worktree) — same as runEpicCheck.
-  const mainRoot = mainRepoRootFromCommonDir(
-    shellOrThrow(["git", "rev-parse", "--git-common-dir"], options.cwd),
-    options.cwd,
-  );
+  // One shared main-root key (spawn/teardown/check/pipeline must never
+  // disagree about where `<repo>-issue-<n>` worktrees live).
+  const mainRoot = mainRepoRoot((cmd) => shellOrThrow(cmd, options.cwd), options.cwd);
   const repoName = repoNameFromRoot(mainRoot);
   const remoteUrl = shellOrThrow(["git", "config", "--get", "remote.origin.url"], options.cwd);
   const ownerRepo = parseOwnerRepo(remoteUrl);
@@ -159,8 +156,7 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
       const outcome = terminalOutcome(terminal);
       inFlightMap.set(
         issue,
-        `core agent ${terminal.name ?? terminal.address} (${outcome.status
-          ?.replace(/^finished\(exit (.*)\)$/, "finished exit $1") ?? "unknown"})`,
+        `core agent ${terminal.name ?? terminal.address} (${statusBracket(outcome.status)})`,
       );
     }
   }
