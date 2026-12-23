@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { buildSpawnPrompt } from "../src/prompts";
-import { buildReport } from "../src/report";
+import { buildReport, buildStableReference } from "../src/report";
+import type { PicksResult } from "../src/types";
 
 describe("buildSpawnPrompt", () => {
   it("default: agent opens the PR itself and stays alive through review", () => {
@@ -55,7 +56,7 @@ describe("buildReport", () => {
       commentBefore: [866],
     });
 
-    expect(report).toContain("EPIC #823 — epic-next (synced 2026-08-29T00:00:00.000Z, Nwaneampeh/markky)");
+    expect(report).toContain("EPIC #823 — epic-core (synced 2026-08-29T00:00:00.000Z, Nwaneampeh/markky)");
     expect(report).toContain("IN_FLIGHT: #866 (herdr agent imp-866 (working))");
     expect(report).toContain("BLOCKED:   #900 (waits #898)");
     expect(report).toContain("READY:     #898, #901");
@@ -64,6 +65,31 @@ describe("buildReport", () => {
     expect(report).toContain("#898 — HIGH-RISK (**/db.ts) — recommend --gate (stop before PR)");
     expect(report).toContain("PLAN COMMENT: updated (NEXT UP: #898, was #866)");
     expect(report).toContain("NOTE: herdr env off");
+  });
+
+  it("branding — the epic-core report and stable reference self-identify as epic-core", () => {
+    const picksResult: PicksResult = {
+      blocked: [],
+      inFlight: [],
+      ready: [],
+      picks: [],
+    };
+    const report = buildReport({
+      epic: 823,
+      ownerRepo: "o/r",
+      syncedAt: "t",
+      cap: 2,
+      picks: picksResult,
+      notes: [],
+      commentUpdated: false,
+      commentCreated: false,
+      dryRun: false,
+      commentBefore: [],
+    });
+    expect(report).toContain("EPIC #823 — epic-core (");
+    const reference = buildStableReference(picksResult, []);
+    expect(reference).toContain("## epic-core execution plan (stable reference)");
+    expect(reference).toContain("Recomputed from live state on every epic-core run — do not hand-edit.");
   });
 
   it("handles an empty state", () => {

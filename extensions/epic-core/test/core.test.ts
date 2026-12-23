@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  coreRead,
   findAddress,
   isCoreEnv,
   normalizeStatus,
@@ -221,6 +222,9 @@ describe("runArgv — machine flag on run only", () => {
 });
 
 describe("findAddress — terminal name → address resolution", () => {
+  // Fixture order is deliberately REMOTE-FIRST: vps/t9 (imp-1) sorts before the
+  // local t5 (imp-1), so these tests catch a resolver that would return a
+  // remote terminal when targeting the local core (and vice versa).
   const terminals = parseTerminalList(fixture("synthetic-duplicate-names.json"));
 
   it("resolves a duplicate name to the machine-filtered address (first match)", () => {
@@ -233,8 +237,11 @@ describe("findAddress — terminal name → address resolution", () => {
     expect(findAddress(terminals, "imp-2", "vps")).toBe(null);
   });
 
-  it("returns the first match in ls order when no machine is given", () => {
+  it("constrains omitted machine to the LOCAL core (unprefixed addresses only)", () => {
+    // Consistent with coreRun: omitted machine = local core, so a remote
+    // terminal that sorts first must be skipped even though a local match exists.
     expect(findAddress(terminals, "imp-1")).toBe("t5");
+    expect(findAddress(terminals, "imp-2")).toBe("t2");
   });
 
   it("returns null for an unknown name", () => {
@@ -271,6 +278,14 @@ describe("stripAnsi (coreRead output hygiene)", () => {
 
   it("leaves plain text unchanged", () => {
     expect(stripAnsi("  plain ✓ output\nline 2")).toBe("  plain ✓ output\nline 2");
+  });
+});
+
+describe("coreRead line bounds", () => {
+  it("rejects non-integer and negative line counts loudly instead of an empty read", () => {
+    expect(() => coreRead("vps/t7", Number.NaN)).toThrow(/lines/);
+    expect(() => coreRead("vps/t7", -1)).toThrow(/lines/);
+    expect(() => coreRead("vps/t7", 2.5)).toThrow(/lines/);
   });
 });
 
