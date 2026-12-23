@@ -189,6 +189,15 @@ describe("spawnPick — dry_run (Decision 8: print the exact hc calls, mutate no
   });
 });
 
+describe("spawnPick — labels (Decision 8 + CALL-3: opportunistic when epic is given)", () => {
+  it("labels the spawned agent epic=<e> issue=<n> at the ADDRESS", async () => {
+    givenSpawnableRepo();
+    const record = await spawnPick({ issue: ISSUE, cwd: REPO_ROOT, epic: 1 });
+    expect(argvOf("hc", "label")).toEqual(["hc", "label", ADDRESS, "epic=1", "issue=7"]);
+    expect(record.terminal).toBe(ADDRESS);
+  });
+});
+
 describe("spawnPick — happy path (worktree → hc run → hc send)", () => {
   it("runs the argv sequence worktree add → hc run pi --approve → hc send at the ADDRESS", async () => {
     givenSpawnableRepo();
