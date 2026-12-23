@@ -149,6 +149,33 @@ describe("spawnPick — in-flight refusal (never double-assign)", () => {
   });
 });
 
+describe("spawnPick — dry_run (Decision 8: print the exact hc calls, mutate nothing)", () => {
+  it("prints the exact worktree/hc argv and records no mutating call", async () => {
+    const notes: string[] = [];
+    givenSpawnableRepo();
+    const record = await spawnPick({
+      issue: ISSUE,
+      cwd: REPO_ROOT,
+      machine: "vps",
+      epic: 1,
+      dryRun: true,
+      notify: (m) => notes.push(m),
+    });
+
+    expect(record.terminal).toBe(null);
+    const plan = notes.join("\n");
+    expect(plan).toContain("git worktree add -b repo/issue-7 /repo-issue-7 main");
+    expect(plan).toContain("hc run --bg --on vps --json --name imp-7 --cwd /repo-issue-7 -- pi --approve");
+    expect(plan).toContain("hc send imp-7");
+    expect(plan).toContain("hc label imp-7 epic=1 issue=7");
+    const mutating = harness.calls.filter(
+      (c) => !(c.cmd[0] === "hc" && c.cmd[1] === "--version") &&
+        !(c.cmd[0] === "git" && (c.cmd[1] === "rev-parse" || (c.cmd[1] === "worktree" && c.cmd[2] === "list"))),
+    );
+    expect(mutating).toEqual([]);
+  });
+});
+
 describe("spawnPick — happy path (worktree → hc run → hc send)", () => {
   it("runs the argv sequence worktree add → hc run pi --approve → hc send at the ADDRESS", async () => {
     givenSpawnableRepo();
