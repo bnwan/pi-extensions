@@ -1,4 +1,8 @@
-import { isCoreEnv } from "./core";
+import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
+import { coreRun, coreSend, isCoreEnv } from "./core";
+import { buildIssueBranch, buildIssueWorktreePath, repoNameFromRoot } from "./git";
+import { buildSpawnPrompt } from "./prompts";
+import { shellOrThrow } from "./shell";
 import type { SpawnRecord } from "./types";
 
 export type SpawnOptions = {
@@ -42,5 +46,41 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
         "Start pi inside a core (hc run ... -- pi) to spawn agents.",
     );
   }
-  throw new Error("spawnPick: implementation pending (TDD)");
+  const notify = options.notify ?? (() => {});
+  const repoRoot = shellOrThrow(["git", "rev-parse", "--show-toplevel"], options.cwd);
+  const repoName = repoNameFromRoot(repoRoot);
+  const branch = buildIssueBranch(repoName, options.issue);
+  const worktree = buildIssueWorktreePath(repoRoot, repoName, options.issue);
+  const agent = `${AGENT_PREFIX}${options.issue}`;
+
+  notify(`Creating worktree ${worktree} on ${branch}…`);
+  const base = options.baseBranch ?? DEFAULT_BASE_BRANCH;
+  shellOrThrow(["git", "worktree", "add", "-b", branch, worktree, base], options.cwd);
+
+  // Start the pi agent in a background core terminal. pi --approve trusts
+  // the fresh worktree non-interactively (no trust prompt on a fresh dir).
+  notify(`Starting pi agent ${agent}${options.machine ? ` on core ${options.machine}` : ""}…`);
+  const started = coreRun({
+    name: agent,
+    cwd: worktree,
+    argv: ["pi", "--approve"],
+    machine: options.machine,
+  });
+
+  // Drive it: the agent follows /skill:implementer end-to-end. hc send
+  // pastes and presses Enter — no --wait, so agents run in parallel.
+  notify(`Prompting ${agent} (gate=${options.gate === true})…`);
+  coreSend(started.address, buildSpawnPrompt({ issue: options.issue, worktree, gate: options.gate === true }));
+
+  return {
+    issue: options.issue,
+    agent,
+    worktree,
+    branch,
+    // The address returned by hc run: every later call (send, label, rollback,
+    // teardown) addresses the terminal by it, never by the agent name.
+    terminal: started.address,
+    gate: options.gate === true,
+    spawnedAt: new Date().toISOString(),
+  };
 }
