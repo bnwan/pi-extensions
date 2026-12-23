@@ -1,0 +1,1 @@
+{"hidden_finished":0,"machines":[{"name":"vps","state":"connected"}],"terminals":[{"address":"t7","agent":null,"cwd":"/tmp/work","name":"pi-x","state":"live","status":"working","turn":1},{"address":"t9","cwd":"/tmp/work","state":"live","status":"idle","turn":2}]}
