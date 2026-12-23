@@ -61,12 +61,16 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
     );
   } else {
     const terminal = coreGet(address);
-    if (terminal && terminal.cwd === worktree) {
+    if (terminal === null) {
+      notes.push(
+        `terminal ${agentName} (${address}) disappeared between lookup and get — nothing to stop`,
+      );
+    } else if (terminal.cwd === worktree) {
       notes.push(...(await stopTerminal(address, options?.stop)));
       stoppedTerminal = address;
     } else {
       notes.push(
-        `terminal ${agentName} (${address}) cwd (${terminal?.cwd ?? "unknown"}) is not the issue worktree (${worktree}) — terminal left running`,
+        `terminal ${agentName} (${address}) cwd (${terminal.cwd}) is not the issue worktree (${worktree}) — terminal left running`,
       );
     }
   }
