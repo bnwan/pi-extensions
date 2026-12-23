@@ -249,6 +249,7 @@ describe("spawnPick — rollback after a successful hc run (kill → poll → rm
         ? harness.ok(terminalRecord({ state: "finished", status: null, turn: 1 }))
         : harness.ok(terminalRecord());
     });
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "kill", () => harness.ok(""));
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "rm", () => harness.ok(""));
     harness.respond(
       (cmd) =>
