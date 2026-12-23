@@ -166,8 +166,14 @@ describe("spawnPick — dry_run (Decision 8: print the exact hc calls, mutate no
     const plan = notes.join("\n");
     expect(plan).toContain("git worktree add -b repo/issue-7 /repo-issue-7 main");
     expect(plan).toContain("hc run --bg --on vps --json --name imp-7 --cwd /repo-issue-7 -- pi --approve");
-    expect(plan).toContain("hc send imp-7");
-    expect(plan).toContain("hc label imp-7 epic=1 issue=7");
+    // Lifecycle calls are address-addressed (Decision 7 amended): hc send to a
+    // NAME fails in hc, so the plan prints the <address> placeholder the real
+    // call fills in from hc run's output — never the agent name.
+    expect(plan).toContain("hc send <address>");
+    expect(plan).toContain("hc label <address> epic=1 issue=7");
+    expect(plan).toContain("resolved from hc run");
+    expect(plan).not.toMatch(/hc send imp-7/);
+    expect(plan).not.toMatch(/hc label imp-7/);
     const mutating = harness.calls.filter(
       (c) => !(c.cmd[0] === "hc" && c.cmd[1] === "--version") &&
         !(c.cmd[0] === "git" && (c.cmd[1] === "rev-parse" || (c.cmd[1] === "worktree" && c.cmd[2] === "list"))),
