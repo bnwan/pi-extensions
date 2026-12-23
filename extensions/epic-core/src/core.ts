@@ -60,17 +60,16 @@ export function normalizeStatus(value: unknown): string | null {
  * both paths report the same program for the same terminal.
  */
 function normalizeTerminalRecord(record: unknown): CoreTerminal | null {
-  const r = record as Record<string, unknown> | null;
-  const address = getPath(r, "address");
-  const state = getPath(r, "state");
+  const address = getPath(record, "address");
+  const state = getPath(record, "state");
   if (typeof address !== "string" || (state !== "live" && state !== "finished")) {
     return null;
   }
-  const name = getPath(r, "name");
-  const cwd = getPath(r, "cwd");
-  const turn = getPath(r, "turn");
-  const agent = getPath(r, "agent");
-  const foregroundName = getPath(r, "foreground", "name");
+  const name = getPath(record, "name");
+  const cwd = getPath(record, "cwd");
+  const turn = getPath(record, "turn");
+  const agent = getPath(record, "agent");
+  const foregroundName = getPath(record, "foreground", "name");
   return {
     address,
     name: typeof name === "string" ? name : null,
