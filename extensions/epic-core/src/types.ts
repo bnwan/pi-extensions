@@ -66,6 +66,23 @@ export type SpawnRecord = {
   spawnedAt: string;
 };
 
+export type CheckTerminalRow = {
+  /** The terminal's name (`imp-<n>` for epic-spawned agents); null when nameless. */
+  name: string | null;
+  /** The address every later lifecycle call must use (never the name). */
+  address: string;
+  state: "live" | "finished";
+  /**
+   * The resolved status: the raw one for live terminals, the explicit
+   * `finished(exit N)` outcome for finished ones (Decision 8 + amendment).
+   */
+  status: string | null;
+  /** The terminal's turn at `hc ls` time (extras lose nothing in the report). */
+  turn: number | null;
+  /** Terminal labels (`hc get`) when hc reports them; null otherwise. */
+  labels: Record<string, string> | null;
+};
+
 export type CheckRow = {
   issue: number;
   agent: string | null;
@@ -76,4 +93,18 @@ export type CheckRow = {
   worktree: string | null;
   branch: string | null;
   pr: number | null;
+  /**
+   * Terminal labels from `hc get` when present (`epic=`, `issue=` — Decision
+   * 8), so the orchestrator can map a terminal to its epic without the name
+   * regex when the name was customized. Surfaced only on finished rows (check
+   * calls `coreGet` only for those); null otherwise.
+   */
+  labels: Record<string, string> | null;
+  /**
+   * Every attributed terminal for the issue, ordered owner-first by
+   * significance (working > blocked > live-other > finished, then turn desc,
+   * then address asc): terminals[0] is the row owner — the rest surface
+   * their own resolved state (and labels) without overwriting the owner.
+   */
+  terminals: CheckTerminalRow[];
 };

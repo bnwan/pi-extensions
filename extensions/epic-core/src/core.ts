@@ -27,6 +27,14 @@ export type CoreTerminal = {
   status: string | null;
   turn: number | null;
   agent: string | null;
+  /**
+   * Exit outcome (null while live / when unreported). Authoritative per
+   * terminal from `hc get`; ls records may repeat it, and the check path
+   * trusts the `coreGet` fetch for finished rows (Decision 8 + amendment).
+   */
+  exit_code: number | null;
+  /** Terminal labels (`hc label k=v`) when hc reports them; null otherwise. */
+  labels: Record<string, string> | null;
 };
 
 /** The epic-core extension drives herdr-core through its CLI. */
@@ -70,6 +78,18 @@ function normalizeTerminalRecord(record: unknown): CoreTerminal | null {
   const turn = getPath(record, "turn");
   const agent = getPath(record, "agent");
   const foregroundName = getPath(record, "foreground", "name");
+  const exitCode = getPath(record, "exit_code");
+  const labelsRaw = getPath(record, "labels");
+  let labels: Record<string, string> | null = null;
+  if (labelsRaw !== null && typeof labelsRaw === "object" && !Array.isArray(labelsRaw)) {
+    const parsed: Record<string, string> = {};
+    for (const [key, value] of Object.entries(labelsRaw)) {
+      if (typeof value === "string") {
+        parsed[key] = value;
+      }
+    }
+    labels = Object.keys(parsed).length > 0 ? parsed : null;
+  }
   return {
     address,
     name: typeof name === "string" ? name : null,
@@ -83,6 +103,8 @@ function normalizeTerminalRecord(record: unknown): CoreTerminal | null {
         : typeof foregroundName === "string"
           ? foregroundName
           : null,
+    exit_code: typeof exitCode === "number" ? exitCode : null,
+    labels,
   };
 }
 
@@ -279,6 +301,40 @@ export function coreGet(address: string): CoreTerminal | null {
     return null;
   }
   return parseTerminalGet(result.stdout);
+}
+
+/**
+ * One terminal's resolved outcome: the row status + labels. Live terminals
+ * report their ls status (no get); FINISHED terminals fetch the authoritative
+ * exit outcome (and labels) with one `hc get` (epic #1 amendment — the N+1
+ * cost is accepted at ≤ cap + a handful of terminals per check): the get's
+ * exit_code wins; a get that succeeded without one is an honest `?`; the
+ * ls-recorded exit code is only a fallback when the get itself fails or
+ * throws (one malformed record must not abort a whole check). The status
+ * distinguishes finished explicitly so a crashed agent is never read as idle
+ * (Decision 8).
+ */
+export function terminalOutcome(
+  terminal: CoreTerminal,
+): { status: string | null; labels: Record<string, string> | null } {
+  if (terminal.state === "live") {
+    return { status: terminal.status, labels: null };
+  }
+  let status = `finished(exit ${terminal.exit_code ?? "?"})`;
+  let labels: Record<string, string> | null = null;
+  try {
+    const detail = coreGet(terminal.address);
+    if (detail !== null) {
+      status =
+        detail.exit_code !== null
+          ? `finished(exit ${detail.exit_code})`
+          : "finished(exit ?)";
+      labels = detail.labels;
+    }
+  } catch {
+    // One malformed get record degrades to the ls fallback (above).
+  }
+  return { status, labels };
 }
 
 /**

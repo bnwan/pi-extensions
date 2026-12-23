@@ -91,6 +91,13 @@ function respondAddressEchoingGet(recordFor: (address: string) => string): void 
 
 /** Responders for a teardownable repo: agent live at the worktree, merged PR. */
 function givenTeardownableRepo(): void {
+// Round 4 (mock fidelity): distinguish the rev-parse subcommands — the
+  // common dir comes back as the RELATIVE form (".git"), so mainRepoRoot's
+  // resolution is genuinely exercised.
+  harness.respond(
+    (cmd) => cmd[0] === "git" && cmd[1] === "rev-parse" && cmd[2] === "--git-common-dir",
+    () => harness.ok(".git"),
+  );
   harness.respond((cmd) => cmd[0] === "git" && cmd[1] === "rev-parse", () => harness.ok(REPO_ROOT));
   harness.respond(
     (cmd) => cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "list",
@@ -170,6 +177,44 @@ describe("teardownIssue — branch delete is merged-PR-gated (never destroy an u
 });
 
 describe("teardownIssue — the cwd guard (kill only the issue worktree's terminal)", () => {
+  it("stops the agent when its cwd is a SUBDIRECTORY of the worktree (same predicate as the check)", async () => {
+    // Round 5 MAJOR: attribution (issueFromTerminalCwd) tolerates a trailing
+    // slash, subdir, and realpath-aliased cwd — the teardown guard MUST use
+    // the same predicate, or a subdir-cwd live agent loses its worktree to a
+    // force-remove. A subdir-cwd agent is in the worktree: stopping it is
+    // exactly what the guard exists to permit.
+    let killed = false;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        return harness.ok("");
+      },
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => harness.ok(killed ? getRecord({ state: "finished", status: null }) : getRecord({ cwd: `${WORKTREE}/src` })),
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all",
+      () =>
+        harness.ok(
+          JSON.stringify({
+            terminals: [{ address: "t9", name: AGENT, cwd: `${WORKTREE}/src`, state: "live", status: "working", turn: 3 }],
+          }),
+        ),
+    );
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT);
+
+    expect(result.stoppedTerminal).toBe("t9");
+    expect(result.terminalStillLive).toBe(false);
+    expect(result.removedWorktree).toBe(WORKTREE);
+    expect(result.deletedBranch).toBe(BRANCH);
+    expect(harness.calls.some((c) => c.cmd.join(" ") === "hc kill t9")).toBe(true);
+  });
+
   it("never stops a terminal whose cwd is not the issue worktree (notes only, cleanup continues)", async () => {
     // Registered FIRST: imp-7's record (both ls and get — the guard reads the
     // get record's cwd) reports a foreign cwd.

@@ -1,6 +1,6 @@
 import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
 import { coreFind, coreGet, coreLabelSoft, coreRun, coreSend, isCoreEnv, runArgv, stopTerminal, type StopTerminalOptions } from "./core";
-import { buildIssueBranch, buildIssueWorktreePath, parseGitWorktreeList, repoNameFromRoot } from "./git";
+import { buildIssueBranch, buildIssueWorktreePath, cwdIsWorktree, mainRepoRoot, parseGitWorktreeList, repoNameFromRoot } from "./git";
 import { buildSpawnPrompt } from "./prompts";
 import { shell, shellOrThrow } from "./shell";
 import type { SpawnRecord } from "./types";
@@ -49,7 +49,9 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
     );
   }
   const notify = options.notify ?? (() => {});
-  const repoRoot = shellOrThrow(["git", "rev-parse", "--show-toplevel"], options.cwd);
+  // One shared main-root key (spawn/teardown/check/pipeline must never
+  // disagree about where `<repo>-issue-<n>` worktrees live).
+  const repoRoot = mainRepoRoot((cmd) => shellOrThrow(cmd, options.cwd), options.cwd);
   const repoName = repoNameFromRoot(repoRoot);
   const branch = buildIssueBranch(repoName, options.issue);
   const worktree = buildIssueWorktreePath(repoRoot, repoName, options.issue);
@@ -160,7 +162,7 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
         if (candidate === null) {
           leftoverNote = `leftover ${agent} terminal (${terminalAddress}) is gone — nothing to stop`;
           terminalAddress = null;
-        } else if (candidate.cwd !== worktree) {
+        } else if (!cwdIsWorktree(candidate.cwd, worktree)) {
           // "" (unreportable) counts as foreign here — unlike teardown's
           // fail-closed keep — because hc run already failed this call: the
           // candidate is only name-linked, while this call's fresh worktree

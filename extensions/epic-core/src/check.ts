@@ -1,14 +1,201 @@
 import { AGENT_PREFIX } from "./constants";
-import { coreFind, coreGet, isCoreEnv, stopTerminal } from "./core";
+import { coreFind, coreGet, coreLs, isCoreEnv, stopTerminal, terminalOutcome, type CoreTerminal } from "./core";
 import {
   buildIssueBranch,
   buildIssueWorktreePath,
+  issueFromBranch,
+  issueFromTerminalCwd,
+  cwdIsWorktree,
+  mainRepoRoot,
   parseGitWorktreeList,
   parseOwnerRepo,
   repoNameFromRoot,
 } from "./git";
-import { findMergedPR } from "./github";
+import { findMergedPR, listOpenPRs } from "./github";
 import { shell, shellOrThrow } from "./shell";
+import type { CheckRow } from "./types";
+
+/** Row-owner significance (working > blocked > live-other > finished). */
+function terminalRank(state: "live" | "finished", status: string | null): number {
+  return state === "finished" ? 0 : status === "working" ? 3 : status === "blocked" ? 2 : 1;
+}
+
+/**
+ * Deterministic terminal order, independent of `hc`'s ls order: significance
+ * first, then the most-advanced turn, then the address (byte comparison —
+ * localeCompare drifts across ICU locales, and this order must be stable
+ * across the Mac and the VPS like every other cross-machine artifact).
+ * Exported for pipeline.ts — the picks report's in-flight reasons must name
+ * the SAME terminal epic_check reports (check parity, round 6).
+ */
+export function bySignificance(
+  a: { state: "live" | "finished"; status: string | null; turn: number | null; address: string },
+  b: { state: "live" | "finished"; status: string | null; turn: number | null; address: string },
+): number {
+  return (
+    terminalRank(b.state, b.status) - terminalRank(a.state, a.status) ||
+    (b.turn ?? -1) - (a.turn ?? -1) ||
+    (a.address < b.address ? -1 : a.address > b.address ? 1 : 0)
+  );
+}
+
+/**
+ * Live status of in-flight epic work (skill "Monitoring" on core): every
+ * issue with a signal — an `imp-<n>` terminal on the core, a git worktree, or
+ * an open PR — with the agent's state at the time of the call.
+ *
+ * Same three sources and Map merge as epic-next's `runEpicCheck`; the rows
+ * carry the core terminal's `turn` and its address (`terminal`, addressed —
+ * never named — per Decision 7 as amended).
+ *
+ * Terminal attribution is REPO-SCOPED: `hc ls --all` spans every machine and
+ * every project, so a terminal only maps to an issue when its cwd IS this
+ * repo's issue worktree (the `herdrAgentList` analog — epic-next's agent list
+ * was session-scoped — was never cross-project). One row per issue; the
+ * owning terminal is the most-significant one among the issue's terminals
+ * (working > blocked > live-other > finished, then turn desc, then address
+ * asc — deterministic regardless of `hc`'s ls order), the rest surface their
+ * own resolved state in `terminals` so a finished exit outcome is never
+ * replaced by a live sibling's status and labels never leak across terminals.
+ *
+ * Outside a core — or when `hc ls --all` fails inside one — the terminal
+ * source is empty and an on-note says the agent states are unreported (the
+ * `herdrAgentList` soft-fail analog; worktree/PR rows still surface, and the
+ * adapter's loudness is reserved for the paths that must fail loudly).
+ */
+export function runEpicCheck(
+  cwd: string,
+  options?: { onNote?: (message: string) => void },
+): CheckRow[] {
+  const onNote = options?.onNote ?? (() => {});
+  let terminals: CoreTerminal[] = [];
+  if (isCoreEnv()) {
+    try {
+      terminals = coreLs();
+    } catch (error) {
+      onNote(
+        `core terminals could not be read — agent states not checked (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
+  } else {
+    onNote("core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked");
+  }
+  const worktrees = parseGitWorktreeList(
+    shellOrThrow(["git", "worktree", "list", "--porcelain"], cwd),
+  );
+  const openPRs = listOpenPRs(cwd);
+  // The terminal-attribution gate keys off the MAIN repo's worktree layout:
+  // a shared core serves every worktree, so an orchestrator sitting in an
+  // issue worktree resolves the same sibling `<repo>-issue-<n>` paths.
+  const mainRoot = mainRepoRoot((cmd) => shellOrThrow(cmd, cwd), cwd);
+  const repoName = repoNameFromRoot(mainRoot);
+
+  const rows = new Map<number, CheckRow>();
+  const touch = (issue: number): CheckRow => {
+    let row = rows.get(issue);
+    if (!row) {
+      row = {
+        issue,
+        agent: null,
+        status: null,
+        terminal: null,
+        turn: null,
+        worktree: null,
+        branch: null,
+        pr: null,
+        labels: null,
+        terminals: [],
+      };
+      rows.set(issue, row);
+    }
+    return row;
+  };
+
+  for (const terminal of terminals) {
+    // Repo-scoped attribution (round 2 MAJOR): `hc ls --all` spans machines
+    // AND projects. A terminal belongs to this repo when its cwd IS (or is
+    // under) this repo's issue worktree — keyed off the main root. The
+    // `imp-<n>` name regex (Decision 3) still gates attribution when the
+    // name is an epic-spawn agent's; a customized-name terminal in the
+    // issue worktree is attributed by cwd (Decision 8's customized-name
+    // case) so the orchestrator always gets an address to `hc read`.
+    const issue = issueFromTerminalCwd(terminal.cwd, mainRoot, repoName);
+    if (issue === null) {
+      continue;
+    }
+    const named = terminal.name?.match(/^imp-(\d+)$/);
+    if (named && Number(named[1]) !== issue) {
+      // A name/cwd disagreement is visible (round 4: a silently dropped
+      // terminal reads as "no in-flight work at all").
+      onNote(
+        `terminal ${terminal.name ?? terminal.address} at ${terminal.cwd || "(unreportable cwd)"} name/cwd disagree — skipped`,
+      );
+      continue;
+    }
+    const row = touch(issue);
+    // Resolve this terminal's own state first; extras only ever APPEND.
+    // `hc ls --all` is not authoritative about exit outcomes (epic #1
+    // amendment; captured ls records may repeat an exit_code) — the
+    // per-terminal `hc get` (only for finished terminals; the N+1 cost is
+    // accepted at ≤ cap + a handful) wins, the ls-recorded code is only a
+    // fallback when the get itself fails, and a get that succeeds without
+    // an exit code is an honest `?`. The status distinguishes finished
+    // explicitly so a crashed agent is never read as idle (Decision 8).
+    const outcome = terminalOutcome(terminal);
+    row.terminals.push({
+      name: terminal.name,
+      address: terminal.address,
+      state: terminal.state,
+      status: outcome.status,
+      turn: terminal.turn,
+      labels: outcome.labels,
+    });
+  }
+
+  // One row owner per issue: the most-significant terminal (working >
+  // blocked > live-other > finished, then turn desc, then address asc),
+  // deterministic regardless of `hc`'s ls order. `terminals` is sorted the
+  // same way, owner first — the owner's resolved status/labels surface on the
+  // row, extras never overwrite them and never leak their labels onto it.
+  for (const row of rows.values()) {
+    if (row.terminals.length === 0) {
+      continue;
+    }
+    row.terminals.sort(bySignificance);
+    const owner = row.terminals[0];
+    // The owner row IS row.terminals[0] — labels and name are aliases, no
+    // second source of truth for the same value (round 4: the maps the
+    // round-3 flow kept duplicated what the rows already carry).
+    row.agent = owner.name ?? owner.address;
+    row.terminal = owner.address;
+    row.turn = owner.turn;
+    row.status = owner.status;
+    if (owner.state === "finished") {
+      row.labels = owner.labels;
+    }
+  }
+  for (const worktree of worktrees) {
+    if (!worktree.branch) {
+      continue;
+    }
+    const issue = issueFromBranch(worktree.branch);
+    if (issue === null) {
+      continue;
+    }
+    const row = touch(issue);
+    row.worktree = worktree.path;
+    row.branch = worktree.branch;
+  }
+  for (const pr of openPRs) {
+    const issue = issueFromBranch(pr.headRefName);
+    if (issue === null) {
+      continue;
+    }
+    touch(issue).pr = pr.number;
+  }
+
+  return [...rows.values()].sort((a, b) => a.issue - b.issue);
+}
 
 export type TeardownOptions = {
   /**
@@ -46,7 +233,9 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
     );
   }
   const notes: string[] = [];
-  const repoRoot = shellOrThrow(["git", "rev-parse", "--show-toplevel"], cwd);
+  // One shared main-root key with spawn (the worktree to stop/remove lives
+  // where spawn created it, even when this runs from a different worktree).
+  const repoRoot = mainRepoRoot((cmd) => shellOrThrow(cmd, cwd), cwd);
   const repoName = repoNameFromRoot(repoRoot);
   const branch = buildIssueBranch(repoName, issue);
   const worktree = buildIssueWorktreePath(repoRoot, repoName, issue);
@@ -77,7 +266,7 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
       );
       stoppedTerminal = address;
       terminalStillLive = true;
-    } else if (terminal.cwd === worktree) {
+    } else if (cwdIsWorktree(terminal.cwd, worktree)) {
       const stop = await stopTerminal(address, options?.stop);
       notes.push(...stop.notes);
       stoppedTerminal = address;

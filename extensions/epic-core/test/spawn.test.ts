@@ -86,6 +86,13 @@ function terminalRecord(overrides: Record<string, unknown> = {}): string {
 
 /** Responders for a repo where the happy-path spawn can run. */
 function givenSpawnableRepo(): void {
+// Round 4 (mock fidelity): distinguish the rev-parse subcommands — the
+  // common dir comes back as the RELATIVE form (".git"), so mainRepoRoot's
+  // resolution is genuinely exercised.
+  harness.respond(
+    (cmd) => cmd[0] === "git" && cmd[1] === "rev-parse" && cmd[2] === "--git-common-dir",
+    () => harness.ok(".git"),
+  );
   harness.respond((cmd) => cmd[0] === "git" && cmd[1] === "rev-parse", () => harness.ok(REPO_ROOT));
   harness.respond(
     (cmd) => cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "list",
@@ -270,6 +277,53 @@ describe("spawnPick — rollback resolves a name-blocked or orphaned terminal (i
 });
 
 describe("spawnPick — rollback never touches a foreign same-named terminal (Decision 5)", () => {
+  it("stops a leftover whose cwd is a SUBDIRECTORY of the new worktree (same predicate as the check/teardown)", async () => {
+    // Round 6 MAJOR: the rollback guard must use the shared cwdIsWorktree
+    // predicate — a live agent cd-ed into <worktree>/src is IN the worktree;
+    // the strict !== guard left it running while the rollback force-removed
+    // its worktree and branch.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "run", () => harness.fail("terminal name imp-7 already in use"));
+    let killed = false;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        return harness.ok("");
+      },
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      (cmd) =>
+        harness.ok(
+          killed
+            ? JSON.stringify({ address: cmd[2], name: AGENT, cwd: `${WORKTREE}/src`, state: "finished", status: null, turn: 1 })
+            : JSON.stringify({ address: cmd[2], name: AGENT, cwd: `${WORKTREE}/src`, state: "live", status: { app: "pi", state: "working" }, turn: 0 }),
+        ),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(
+        JSON.stringify({
+          terminals: [{ address: "t9", name: AGENT, cwd: `${WORKTREE}/src`, state: "live", status: "working", turn: 0 }],
+        }),
+      ),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "rm", () => harness.ok(""));
+    harness.respond(
+      (cmd) =>
+        (cmd[0] === "git" && cmd[1] === "branch" && cmd[2] === "-D") ||
+        (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "remove"),
+      () => harness.ok(""),
+    );
+    givenSpawnableRepo();
+
+    const message = await spawnPick({ issue: ISSUE, cwd: REPO_ROOT }).catch((e) =>
+      e instanceof Error ? e.message : String(e),
+    );
+
+    expect(message).toMatch(/Rolled back: stopped terminal t9, removed worktree \/repo-issue-7 and deleted branch repo\/issue-7\./);
+    expect(harness.calls.some((c) => c.cmd.join(" ") === "hc kill t9")).toBe(true);
+  });
+
   it("leaves a leftover imp-<n> whose cwd is not this spawn's worktree — but stays machine-scoped elsewhere", async () => {
     // Registered FIRST: hc run fails; a FOREIGN imp-7 (same name, other cwd)
     // exists — exactly the case teardown's cwd guard refuses to touch.

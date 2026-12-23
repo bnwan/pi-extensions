@@ -50,6 +50,8 @@ describe("parseTerminalList (hc ls --all)", () => {
       status: "working",
       turn: 0,
       agent: "pi",
+      exit_code: null,
+      labels: null,
     });
   });
 
@@ -72,6 +74,8 @@ describe("parseTerminalList (hc ls --all)", () => {
       status: null,
       turn: 1,
       agent: "pi",
+      exit_code: 0,
+      labels: null,
     });
   });
 
@@ -86,6 +90,8 @@ describe("parseTerminalList (hc ls --all)", () => {
       status: null,
       turn: 0,
       agent: "sleep",
+      exit_code: null,
+      labels: null,
     });
   });
 
@@ -136,6 +142,8 @@ describe("parseTerminalGet (hc get)", () => {
       status: "done",
       turn: 1,
       agent: "pi",
+      exit_code: null,
+      labels: { "herdr.seen": "0" },
     });
   });
 
@@ -149,11 +157,32 @@ describe("parseTerminalGet (hc get)", () => {
       status: null,
       turn: 1,
       agent: null,
+      exit_code: 0,
+      labels: { "herdr.seen": "1" },
     });
   });
 
   it("returns null when the terminal is not found (non-record output)", () => {
     expect(parseTerminalGet('{"error":{"kind":"not_found"}}')).toBe(null);
+  });
+
+  it("tolerates a labels object with non-string values (string values are kept)", () => {
+    const terminal = parseTerminalGet(
+      JSON.stringify({
+        address: "t6",
+        name: "imp-3",
+        state: "live",
+        labels: { epic: "1", issue: "3", broken: 7, empty: "" },
+      }),
+    );
+    expect(terminal?.labels).toEqual({ epic: "1", issue: "3", empty: "" });
+  });
+
+  it("reports labels: null for an empty labels object", () => {
+    const terminal = parseTerminalGet(
+      JSON.stringify({ address: "t6", name: "imp-3", state: "live", labels: {} }),
+    );
+    expect(terminal?.labels).toBe(null);
   });
 
   it("throws a clear error on malformed JSON", () => {
