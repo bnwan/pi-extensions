@@ -289,6 +289,27 @@ describe("teardownIssue — stop timeout (never rm a live terminal)", () => {
   });
 });
 
+describe("teardownIssue — terminal vanishes between lookup and get", () => {
+  it("notes the disappearance truthfully instead of claiming a terminal was left running", async () => {
+    // Registered FIRST: coreFind resolves imp-7 → t9, but get reports not_found.
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => harness.ok('{"error":{"kind":"not_found"}}'),
+    );
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT);
+
+    expect(result.stoppedTerminal).toBe(null);
+    expect(result.notes).toEqual([
+      expect.stringMatching(/terminal imp-7 \(t9\) disappeared between lookup and get — nothing to stop/),
+    ]);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && ["kill", "rm"].includes(c.cmd[1]!))).toBe(false);
+    expect(result.removedWorktree).toBe(WORKTREE);
+    expect(result.deletedBranch).toBe(BRANCH);
+  });
+});
+
 describe("teardownIssue — happy path", () => {
   it("stops the terminal (rm once finished), removes the worktree, deletes the merged-PR branch, prunes", async () => {
     // The kill flips the terminal: every get after it reports finished.
