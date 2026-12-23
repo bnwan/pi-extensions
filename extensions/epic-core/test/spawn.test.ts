@@ -263,6 +263,95 @@ describe("spawnPick — rollback resolves a name-blocked or orphaned terminal (i
   });
 });
 
+describe("spawnPick — rollback never touches a foreign same-named terminal (Decision 5)", () => {
+  it("leaves a leftover imp-<n> whose cwd is not this spawn's worktree — but stays machine-scoped elsewhere", async () => {
+    // Registered FIRST: hc run fails; a FOREIGN imp-7 (same name, other cwd)
+    // exists — exactly the case teardown's cwd guard refuses to touch.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "run", () => harness.fail("terminal name imp-7 already in use"));
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all",
+      () =>
+        harness.ok(
+          JSON.stringify({ terminals: [{ address: "t9", name: AGENT, cwd: "/home/x/other-repo", state: "live", status: "working", turn: 0 }] }),
+        ),
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      (cmd) =>
+        harness.ok(
+          cmd[2] === "t9"
+            ? JSON.stringify({ address: "t9", name: AGENT, cwd: "/home/x/other-repo", state: "live", status: { app: "pi", state: "working" }, turn: 0 })
+            : JSON.stringify({ address: cmd[2], name: AGENT, cwd: WORKTREE, state: "live", status: { app: "pi", state: "working" }, turn: 0 }),
+        ),
+    );
+    harness.respond(
+      (cmd) =>
+        (cmd[0] === "git" && cmd[1] === "branch" && cmd[2] === "-D") ||
+        (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "remove"),
+      () => harness.ok(""),
+    );
+    givenSpawnableRepo();
+
+    const message = await spawnPick({ issue: ISSUE, cwd: REPO_ROOT }).catch((e) =>
+      e instanceof Error ? e.message : String(e),
+    );
+
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && ["kill", "rm"].includes(c.cmd[1]!))).toBe(false);
+    // This call's own artifacts are still rolled back.
+    expect(message).toMatch(/Rolled back: removed worktree \/repo-issue-7 and deleted branch repo\/issue-7\./);
+    expect(message).toMatch(/leftover imp-7 terminal t9 at \/home\/x\/other-repo is not this spawn's worktree — left alone/);
+  });
+
+  it("stops the imp-<n> leftover when its cwd IS the new worktree, machine-scoped (vps)", async () => {
+    // Machine-scoped fallback: run fails on the vps core, vps/t9 sits at the
+    // worktree — resolved through the vps filter and stopped at its address.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "run", () => harness.fail("terminal name imp-7 already in use"));
+    let killed = false;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        return harness.ok("");
+      },
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      (cmd) =>
+        harness.ok(
+          killed
+            ? JSON.stringify({ address: cmd[2], name: AGENT, cwd: WORKTREE, state: "finished", status: null, turn: 1 })
+            : JSON.stringify({ address: cmd[2], name: AGENT, cwd: WORKTREE, state: "live", status: { app: "pi", state: "working" }, turn: 0 }),
+        ),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(
+        JSON.stringify({
+          terminals: [
+            { address: "vps/t9", name: AGENT, cwd: WORKTREE, state: "live", status: "working", turn: 0 },
+            { address: "t9", name: AGENT, cwd: "/home/x/other-repo", state: "live", status: "working", turn: 0 },
+          ],
+        }),
+      ),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "rm", () => harness.ok(""));
+    harness.respond(
+      (cmd) =>
+        (cmd[0] === "git" && cmd[1] === "branch" && cmd[2] === "-D") ||
+        (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "remove"),
+      () => harness.ok(""),
+    );
+    givenSpawnableRepo();
+
+    const message = await spawnPick({ issue: ISSUE, cwd: REPO_ROOT, machine: "vps" }).catch((e) =>
+      e instanceof Error ? e.message : String(e),
+    );
+
+    expect(message).toMatch(/Rolled back: stopped terminal vps\/t9, removed worktree \/repo-issue-7 and deleted branch repo\/issue-7\./);
+    expect(harness.calls.some((c) => c.cmd.join(" ") === "hc kill vps/t9")).toBe(true);
+    expect(harness.calls.some((c) => c.cmd.join(" ") === "hc kill t9")).toBe(false);
+  });
+});
+
 describe("spawnPick — rollback message honesty", () => {
   it("says ATTEMPTED when the terminal stop left notes, never plain 'stopped'", async () => {
     // Registered FIRST: send fails, kill succeeds, rm fails → stopTerminal notes.
