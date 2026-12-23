@@ -195,6 +195,34 @@ describe("spawnPick — dry_run (Decision 8: print the exact hc calls, mutate no
   });
 });
 
+describe("spawnPick — rollback with a still-live agent (never delete its worktree)", () => {
+  it("keeps worktree + branch and reports Rollback INCOMPLETE when the terminal never finishes", async () => {
+    // Registered FIRST: send fails; kill succeeds but the terminal stays live.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "send", () => harness.fail("send failed"));
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => harness.ok(terminalRecord()), // live forever, even after kill
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "kill", () => harness.ok(""));
+    givenSpawnableRepo();
+
+    const message = await spawnPick({
+      issue: ISSUE,
+      cwd: REPO_ROOT,
+      stop: { timeoutMs: 100, intervalMs: 20, sleep: async () => {} },
+    }).catch((e) => (e instanceof Error ? e.message : String(e)));
+
+    expect(message).toMatch(
+      /Rollback INCOMPLETE \(agent terminal vps\/t9 still running — worktree \/repo-issue-7 and branch repo\/issue-7 KEPT\)/,
+    );
+    expect(message).toMatch(/terminal vps\/t9 still live after 100 ms/);
+    // The live agent's cwd is the worktree — nothing may delete it or the
+    // checked-out branch while the agent runs.
+    expect(harness.calls.some((c) => c.cmd[0] === "git" && c.cmd[1] === "worktree" && c.cmd[2] === "remove")).toBe(false);
+    expect(harness.calls.some((c) => c.cmd[0] === "git" && c.cmd[1] === "branch")).toBe(false);
+  });
+});
+
 describe("spawnPick — rollback message honesty", () => {
   it("says ATTEMPTED when the terminal stop left notes, never plain 'stopped'", async () => {
     // Registered FIRST: send fails, kill succeeds, rm fails → stopTerminal notes.
