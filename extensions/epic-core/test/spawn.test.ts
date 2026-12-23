@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { buildSpawnPrompt } from "../src/prompts";
+import { spawnPick } from "../src/spawn";
+
 /**
  * spawn + teardown shell-call tests. Per the issue's amendment: fixture-based
  * records (from test/core.test.ts's captured fixtures) plus a small mock
@@ -58,7 +61,52 @@ vi.mock("../src/shell", async (importOriginal) => {
   };
 });
 
+// Fixture repo: basenames drive branch/worktree naming (repo → repo/issue-7,
+// /repo-issue-7) exactly as buildIssueBranch/buildIssueWorktreePath compute.
 const REPO_ROOT = "/repo";
+const ISSUE = 7;
+const BRANCH = "repo/issue-7";
+const WORKTREE = "/repo-issue-7";
+const AGENT = "imp-7";
+const ADDRESS = "vps/t9";
+
+/** hc run/get output — top-level terminal record (get shape, live pi working). */
+function terminalRecord(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    address: ADDRESS,
+    name: AGENT,
+    cwd: WORKTREE,
+    state: "live",
+    status: "working",
+    turn: 0,
+    agent: "pi",
+    ...overrides,
+  });
+}
+
+/** Responders for a repo where the happy-path spawn can run. */
+function givenSpawnableRepo(): void {
+  harness.respond((cmd) => cmd[0] === "git" && cmd[1] === "rev-parse", () => harness.ok(REPO_ROOT));
+  harness.respond(
+    (cmd) => cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "list",
+    () => harness.ok(""),
+  );
+  harness.respond(
+    (cmd) => cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "add",
+    () => harness.ok("Preparing worktree"),
+  );
+  harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "run", () => harness.ok(terminalRecord()));
+  harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "send", () => harness.ok(""));
+  harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "label", () => harness.ok(""));
+}
+
+/** The recorded argv of the first call matching the prefix, failing loudly when absent. */
+function argvOf(...prefix: string[]): string[] {
+  const call = harness.calls.find((c) => prefix.every((p, i) => c.cmd[i] === p));
+  expect(call, `expected a recorded call matching: ${prefix.join(" ")}`).toBeDefined();
+  return call!.cmd;
+}
+
 const savedHcScope = process.env.HC_SCOPE;
 
 beforeEach(() => {
@@ -76,13 +124,63 @@ afterEach(() => {
   }
 });
 
-import { spawnPick } from "../src/spawn";
-
 describe("spawnPick — env gate (Decision 7 as amended: refuse outside a core terminal)", () => {
   it("refuses when HC_SCOPE is unset instead of silently driving a core", async () => {
     delete process.env.HC_SCOPE;
-    await expect(spawnPick({ issue: 7, cwd: REPO_ROOT })).rejects.toThrow(
+    await expect(spawnPick({ issue: ISSUE, cwd: REPO_ROOT })).rejects.toThrow(
       /requires running inside a herdr core terminal/i,
     );
+  });
+});
+
+describe("spawnPick — happy path (worktree → hc run → hc send)", () => {
+  it("runs the argv sequence worktree add → hc run pi --approve → hc send at the ADDRESS", async () => {
+    givenSpawnableRepo();
+    const record = await spawnPick({ issue: ISSUE, cwd: REPO_ROOT, machine: "vps" });
+
+    expect(record).toMatchObject({
+      issue: ISSUE,
+      agent: AGENT,
+      worktree: WORKTREE,
+      branch: BRANCH,
+      terminal: ADDRESS,
+      gate: false,
+    });
+
+    // Worktree first — on the default base branch.
+    expect(argvOf("git", "worktree", "add")).toEqual([
+      "git",
+      "worktree",
+      "add",
+      "-b",
+      BRANCH,
+      WORKTREE,
+      "main",
+    ]);
+    // The agent: --on on run only (Decision 7 amended), --json for a parsed address.
+    expect(argvOf("hc", "run")).toEqual([
+      "hc",
+      "run",
+      "--bg",
+      "--on",
+      "vps",
+      "--json",
+      "--name",
+      AGENT,
+      "--cwd",
+      WORKTREE,
+      "--",
+      "pi",
+      "--approve",
+    ]);
+    // The prompt goes to the ADDRESS hc run returned, never the agent name.
+    expect(argvOf("hc", "send")).toEqual([
+      "hc",
+      "send",
+      ADDRESS,
+      buildSpawnPrompt({ issue: ISSUE, worktree: WORKTREE, gate: false }),
+    ]);
+    // No epic given → no label call (CALL-3: labels are opportunistic).
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "label")).toBe(false);
   });
 });
