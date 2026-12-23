@@ -1,5 +1,5 @@
 import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
-import { coreLabel, coreRun, coreSend, isCoreEnv, runArgv, stopTerminal } from "./core";
+import { coreRun, coreSend, isCoreEnv, runArgv, stopTerminal } from "./core";
 import { buildIssueBranch, buildIssueWorktreePath, parseGitWorktreeList, repoNameFromRoot } from "./git";
 import { buildSpawnPrompt } from "./prompts";
 import { shell, shellOrThrow } from "./shell";
@@ -109,8 +109,13 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
     );
 
     // Labels are opportunistic (CALL-3): epic/issue when known, nothing otherwise.
+    // Their failure is non-fatal — a cosmetic label never rolls a healthy,
+    // already-prompted agent back; the note surfaces it.
     if (options.epic !== undefined) {
-      coreLabel(started.address, [`epic=${options.epic}`, `issue=${options.issue}`]);
+      const label = shell(["hc", "label", started.address, `epic=${options.epic}`, `issue=${options.issue}`]);
+      if (label.exitCode !== 0) {
+        notify(`hc label failed for ${started.address}: ${label.stderr || label.stdout} (agent kept running; label manually if wanted)`);
+      }
     }
 
     return {
