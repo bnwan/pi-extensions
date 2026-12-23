@@ -190,15 +190,20 @@ export function mainRepoRoot(shell: (cmd: string[]) => string, cwd: string): str
  */
 export function issueFromTerminalCwd(cwd: string, mainRoot: string, repoName: string): number | null {
   const root = mainRoot.replace(/\/+$/, "");
+  const parent = dirname(root);
+  const prefix = parent === "/" ? "" : parent; // filesystem root: avoid a "//" prefix
   if (cwd === "" || cwd.replace(/\/+$/, "") === root) {
     return null;
   }
-  // Extract from the basename first (round 6): a parent directory whose name
-  // contains `issue-<n>` must not hijack the extraction. A subdirectory of
-  // the worktree has a non-path basename ("src"); the fallback keeps it
-  // attributable while the path comparison still rejects foreign layouts.
+  // Round 7 extraction: the FIRST path segment under the main root's parent
+  // (the sibling-worktree slot spawn writes into) — a parent directory named
+  // `issue-<n>` anywhere else on the path cannot hijack the number, and a
+  // worktree subdirectory ("markky-4/src") extracts from its first segment.
+  // Outside the parent the relative path starts with ".." → extract fails →
+  // fail closed (a foreign layout never attributes).
   const trimmed = cwd.replace(/\/+$/, "");
-  const issue = issueFromWorktreePath(basename(trimmed)) ?? issueFromWorktreePath(trimmed);
+  const rel = trimmed.startsWith(`${prefix}/`) ? trimmed.slice(prefix.length + 1) : trimmed;
+  const issue = issueFromWorktreePath(rel.split("/")[0]);
   if (issue === null) {
     return null;
   }

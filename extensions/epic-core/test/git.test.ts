@@ -158,6 +158,13 @@ describe("issueFromTerminalCwd — extraction", () => {
     const mainRoot = "/Users/x/issue-12/markky";
     expect(issueFromTerminalCwd("/Users/x/issue-12/markky-issue-4", mainRoot, "markky")).toBe(4);
   });
+
+  it("keeps attributing worktree SUB-directories when an ancestor is named issue-<n> (round 7)", () => {
+    // The round-7 extraction reads the FIRST segment under the main root's
+    // parent — `markky-issue-4/src` extracts 4, not the parent's issue-12.
+    const mainRoot = "/Users/x/issue-12/markky";
+    expect(issueFromTerminalCwd("/Users/x/issue-12/markky-issue-4/src", mainRoot, "markky")).toBe(4);
+  });
 });
 
 describe("cwdIsWorktree — realpath aliasing", () => {
@@ -169,8 +176,13 @@ describe("cwdIsWorktree — realpath aliasing", () => {
       // a PHYSICAL cwd against the LOGICAL expected path and vice versa.
       const physical = realpathSync(base);
       if (physical !== base) {
+        // The aliased sub-directory and the aliased exact dir both match.
         expect(cwdIsWorktree(join(physical, "wt", "sub"), join(base, "wt"))).toBe(true);
         expect(cwdIsWorktree(join(base, "wt", "sub"), join(physical, "wt"))).toBe(true);
+        expect(cwdIsWorktree(join(physical, "wt"), join(base, "wt"))).toBe(true);
+        // Round 7 negative: a SIBLING under the same alias must not match.
+        expect(cwdIsWorktree(join(base, "other"), join(base, "wt"))).toBe(false);
+        expect(cwdIsWorktree(join(base, "wt"), join(base, "other"))).toBe(false);
       } else {
         // Not aliased on this platform — the exact/subdir forms still match.
         expect(cwdIsWorktree(join(base, "wt", "sub"), join(base, "wt"))).toBe(true);
