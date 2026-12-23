@@ -198,6 +198,42 @@ describe("spawnPick — labels (Decision 8 + CALL-3: opportunistic when epic is 
   });
 });
 
+describe("spawnPick — rollback on hc run failure", () => {
+  it("removes the worktree and deletes the branch, leaving nothing behind", async () => {
+    // hc run fails (e.g. the name is taken on that core) — registered FIRST so
+    // it wins over givenSpawnableRepo's ok() default.
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "run",
+      () => harness.fail("terminal name imp-7 already in use"),
+    );
+    givenSpawnableRepo();
+    // Rollback calls: succeed so the happy rollback path is exercised.
+    harness.respond(
+      (cmd) =>
+        (cmd[0] === "git" && cmd[1] === "branch" && cmd[2] === "-D") ||
+        (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "remove"),
+      () => harness.ok(""),
+    );
+
+    await expect(spawnPick({ issue: ISSUE, cwd: REPO_ROOT })).rejects.toThrow(
+      /terminal name imp-7 already in use\nRolled back: removed worktree \/repo-issue-7 and deleted branch repo\/issue-7\./,
+    );
+
+    // The original caller's error preceded the cleanup, in order…
+    const sequence = harness.calls.map((c) =>
+      [c.cmd[0], c.cmd[1], c.cmd[2] ?? ""].join(" "),
+    );
+    const runAt = sequence.findIndex((s) => s.startsWith("hc run"));
+    const removeAt = sequence.findIndex((s) => s.startsWith("git worktree remove"));
+    const branchAt = sequence.findIndex((s) => s.startsWith("git branch -D"));
+    expect(runAt).toBeGreaterThan(-1);
+    expect(removeAt).toBeGreaterThan(runAt);
+    expect(branchAt).toBeGreaterThan(removeAt);
+    // …and there was no terminal to stop (coreRun never returned an address).
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && ["kill", "rm", "label"].includes(c.cmd[1]))).toBe(false);
+  });
+});
+
 describe("spawnPick — happy path (worktree → hc run → hc send)", () => {
   it("runs the argv sequence worktree add → hc run pi --approve → hc send at the ADDRESS", async () => {
     givenSpawnableRepo();
