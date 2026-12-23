@@ -148,8 +148,9 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
       try {
         terminalAddress = coreFind(agent, options.machine);
       } catch {
-        // Resolution failure tolerated; the message below just omits the
-        // terminal part — a failed hc ls is never a rollback lie.
+        // Resolution failure tolerated; the message below carries the note so
+        // the rollback never reads as an absolute "nothing could exist" claim.
+        leftoverNote = `terminal state unverified for ${agent} — hc ls failed`;
       }
       if (terminalAddress !== null) {
         // Same cwd guard as teardown: never stop a terminal merely because it
@@ -160,6 +161,11 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
           leftoverNote = `leftover ${agent} terminal (${terminalAddress}) is gone — nothing to stop`;
           terminalAddress = null;
         } else if (candidate.cwd !== worktree) {
+          // "" (unreportable) counts as foreign here — unlike teardown's
+          // fail-closed keep — because hc run already failed this call: the
+          // candidate is only name-linked, while this call's fresh worktree
+          // holds no agent worth keeping. Teardown faces a possibly-live
+          // worktree instead, so it must not delete on unknowns.
           leftoverNote = `leftover ${agent} terminal ${terminalAddress} at ${candidate.cwd || "(unreportable cwd)"} is not this spawn's worktree — left alone`;
           terminalAddress = null;
         }

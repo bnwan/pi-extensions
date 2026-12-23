@@ -84,7 +84,7 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
       terminalStillLive = stop.stillLive;
     } else {
       notes.push(
-        `terminal ${agentName} (${address}) cwd (${terminal.cwd}) is not the issue worktree (${worktree}) — terminal left running`,
+        `terminal ${agentName} (${address}) cwd (${terminal.cwd}) is not the issue worktree (${worktree}) — terminal left in place (${terminal.state})`,
       );
     }
   }

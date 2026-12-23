@@ -194,7 +194,7 @@ describe("teardownIssue — the cwd guard (kill only the issue worktree's termin
     expect(result.stoppedTerminal).toBe(null);
     expect(result.notes).toEqual([
       expect.stringMatching(
-        new RegExp(`terminal ${AGENT} \\(t9\\) cwd \\(/home/x/other-repo\\) is not the issue worktree \\(${WORKTREE.replaceAll("/", "\\/")}\\) — terminal left running`),
+        new RegExp(`terminal ${AGENT} \\(t9\\) cwd \\(/home/x/other-repo\\) is not the issue worktree \\(${WORKTREE.replaceAll("/", "\\/")}\\) — terminal left in place \\(live\\)`),
       ),
     ]);
     expect(harness.calls.some((c) => c.cmd[0] === "hc" && ["kill", "rm"].includes(c.cmd[1]!))).toBe(false);
