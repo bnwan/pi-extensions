@@ -154,6 +154,21 @@ export function coreRm(address: string): ShellResult {
   return shell(["hc", "rm", address]);
 }
 
+export type StopTerminalOptions = {
+  sleep?: (ms: number) => Promise<void>;
+  intervalMs?: number;
+  timeoutMs?: number;
+};
+
+/**
+ * Stop a spawned agent terminal: kill → poll → rm (epic #1 amendment: hc rm
+ * removes only FINISHED terminals, so callers poll hc get until state flips).
+ * Implementation pending (TDD — cycle: rollback after a successful hc run).
+ */
+export async function stopTerminal(address: string, _options?: StopTerminalOptions): Promise<string[]> {
+  throw new Error(`stopTerminal: implementation pending (TDD) for ${address}`);
+}
+
 /** Set labels on a terminal (`hc label <t> k=v...`; `k=` removes). */
 export function coreLabel(address: string, labels: string[]): void {
   shellOrThrow(["hc", "label", address, ...labels]);

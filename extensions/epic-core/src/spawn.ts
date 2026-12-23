@@ -1,8 +1,8 @@
 import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
-import { coreLabel, coreRun, coreSend, isCoreEnv, runArgv } from "./core";
+import { coreLabel, coreRun, coreSend, isCoreEnv, runArgv, stopTerminal } from "./core";
 import { buildIssueBranch, buildIssueWorktreePath, parseGitWorktreeList, repoNameFromRoot } from "./git";
 import { buildSpawnPrompt } from "./prompts";
-import { shellOrThrow } from "./shell";
+import { shell, shellOrThrow } from "./shell";
 import type { SpawnRecord } from "./types";
 
 export type SpawnOptions = {
@@ -87,35 +87,51 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
   notify(`Creating worktree ${worktree} on ${branch}…`);
   shellOrThrow(["git", "worktree", "add", "-b", branch, worktree, base], options.cwd);
 
-  // Start the pi agent in a background core terminal. pi --approve trusts
-  // the fresh worktree non-interactively (no trust prompt on a fresh dir).
-  notify(`Starting pi agent ${agent}${options.machine ? ` on core ${options.machine}` : ""}…`);
-  const started = coreRun({
-    name: agent,
-    cwd: worktree,
-    argv: ["pi", "--approve"],
-    machine: options.machine,
-  });
+  let terminalAddress: string | null = null;
+  try {
+    // Start the pi agent in a background core terminal. pi --approve trusts
+    // the fresh worktree non-interactively (no trust prompt on a fresh dir).
+    notify(`Starting pi agent ${agent}${options.machine ? ` on core ${options.machine}` : ""}…`);
+    const started = coreRun({
+      name: agent,
+      cwd: worktree,
+      argv: ["pi", "--approve"],
+      machine: options.machine,
+    });
+    terminalAddress = started.address;
 
-  // Drive it: the agent follows /skill:implementer end-to-end. hc send
-  // pastes and presses Enter — no --wait, so agents run in parallel.
-  notify(`Prompting ${agent} (gate=${options.gate === true})…`);
-  coreSend(started.address, buildSpawnPrompt({ issue: options.issue, worktree, gate: options.gate === true }));
+    // Labels are opportunistic (CALL-3): epic/issue when known, nothing otherwise.
+    if (options.epic !== undefined) {
+      coreLabel(started.address, [`epic=${options.epic}`, `issue=${options.issue}`]);
+    }
 
-  // Labels are opportunistic (CALL-3): epic/issue when known, nothing otherwise.
-  if (options.epic !== undefined) {
-    coreLabel(started.address, [`epic=${options.epic}`, `issue=${options.issue}`]);
+    return {
+      issue: options.issue,
+      agent,
+      worktree,
+      branch,
+      terminal: started.address,
+      gate: options.gate === true,
+      spawnedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    // Roll back everything this call created so a failed spawn never leaves an
+    // orphan that blocks future runs (the in-flight guard would refuse
+    // re-spawns): stop+remove the terminal we started (when one exists), then
+    // remove the worktree and delete the branch.
+    const stopNotes = terminalAddress !== null ? await stopTerminal(terminalAddress) : [];
+    const removeWorktree = shell(["git", "worktree", "remove", "--force", worktree], repoRoot);
+    const deleteBranch = shell(["git", "branch", "-D", branch], repoRoot);
+    const rollback =
+      removeWorktree.exitCode === 0 && deleteBranch.exitCode === 0
+        ? `Rolled back: ${
+            terminalAddress !== null ? `stopped terminal ${terminalAddress}, ` : ""
+          }removed worktree ${worktree} and deleted branch ${branch}.`
+        : `Rollback INCOMPLETE (worktree ${worktree} may remain — remove it manually): ${removeWorktree.stderr} ${deleteBranch.stderr}`;
+    const notes =
+      stopNotes.length > 0 ? `\nTerminal stop notes: ${stopNotes.join("; ")}` : "";
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}\n${rollback}${notes}`,
+    );
   }
-
-  return {
-    issue: options.issue,
-    agent,
-    worktree,
-    branch,
-    // The address returned by hc run: every later call (send, label, rollback,
-    // teardown) addresses the terminal by it, never by the agent name.
-    terminal: started.address,
-    gate: options.gate === true,
-    spawnedAt: new Date().toISOString(),
-  };
 }
