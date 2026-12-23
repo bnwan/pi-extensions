@@ -84,6 +84,13 @@ function getRecord(overrides: Record<string, unknown> = {}): string {
 /** Responders for a teardownable repo: agent live at the worktree, merged PR. */
 function givenTeardownableRepo(): void {
   harness.respond((cmd) => cmd[0] === "git" && cmd[1] === "rev-parse", () => harness.ok(REPO_ROOT));
+  harness.respond(
+    (cmd) => cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "list",
+    () =>
+      harness.ok(
+        `worktree ${REPO_ROOT}\nHEAD abcdef0\n\nworktree ${WORKTREE}\nHEAD abcdef1\nbranch refs/heads/${BRANCH}\n`,
+      ),
+  );
   harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
     harness.ok(
       JSON.stringify({

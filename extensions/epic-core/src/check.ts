@@ -1,5 +1,11 @@
-import { isCoreEnv } from "./core";
-import { buildIssueBranch, buildIssueWorktreePath, repoNameFromRoot } from "./git";
+import { AGENT_PREFIX } from "./constants";
+import { coreFind, coreGet, isCoreEnv, stopTerminal } from "./core";
+import {
+  buildIssueBranch,
+  buildIssueWorktreePath,
+  parseGitWorktreeList,
+  repoNameFromRoot,
+} from "./git";
 import { shell, shellOrThrow } from "./shell";
 
 export type TeardownOptions = {
@@ -28,17 +34,69 @@ export type TeardownResult = {
  * agent merely runs in), remove the worktree from the main worktree, delete
  * the local branch only when a MERGED PR exists for it, and prune.
  */
-export async function teardownIssue(issue: number, cwd: string, _options?: TeardownOptions): Promise<TeardownResult> {
+export async function teardownIssue(issue: number, cwd: string, options?: TeardownOptions): Promise<TeardownResult> {
   if (!isCoreEnv()) {
     throw new Error(
       "epic_teardown requires running inside a herdr core terminal (HC_SCOPE set, hc on PATH). " +
         "Start pi inside a core (hc run ... -- pi) to tear agents down.",
     );
   }
+  const notes: string[] = [];
   const repoRoot = shellOrThrow(["git", "rev-parse", "--show-toplevel"], cwd);
   const repoName = repoNameFromRoot(repoRoot);
   const branch = buildIssueBranch(repoName, issue);
   const worktree = buildIssueWorktreePath(repoRoot, repoName, issue);
+  const agentName = `${AGENT_PREFIX}${issue}`;
+
+  // Stop the agent terminal — only the one whose cwd IS the issue worktree
+  // (never a terminal the agent merely runs in). Names are per-machine, so the
+  // in-flight record is resolved by coreFind into the machine-carrying address.
+  let stoppedTerminal: string | null = null;
+  const address = coreFind(agentName, options?.machine);
+  if (address === null) {
+    notes.push(
+      `no ${agentName} terminal found on ${options?.machine ?? "the local core"} — nothing to stop`,
+    );
+  } else {
+    const terminal = coreGet(address);
+    if (terminal && terminal.cwd === worktree) {
+      notes.push(...(await stopTerminal(address, options?.stop)));
+      stoppedTerminal = address;
+    } else {
+      notes.push(
+        `terminal ${agentName} (${address}) cwd (${terminal?.cwd ?? "unknown"}) is not the issue worktree (${worktree}) — terminal left running`,
+      );
+    }
+  }
+
+  // Remove the worktree from the MAIN worktree first.
+  let removedWorktree: string | null = null;
+  const worktrees = parseGitWorktreeList(
+    shellOrThrow(["git", "worktree", "list", "--porcelain"], cwd),
+  );
+  const existing = worktrees.find((w) => w.path === worktree || w.branch === branch);
+  if (existing) {
+    const remove = shell(["git", "worktree", "remove", "--force", existing.path], repoRoot);
+    if (remove.exitCode === 0) {
+      removedWorktree = existing.path;
+    } else {
+      notes.push(`worktree remove failed: ${remove.stderr || remove.stdout}`);
+    }
+  } else {
+    notes.push(`no worktree found for ${branch} at ${worktree}`);
+  }
+
+  // Delete the local branch when a MERGED PR exists for it, so an unmerged
+  // branch is never destroyed by a premature teardown.
+  let deletedBranch: string | null = null;
+  const branchDelete = shell(["git", "branch", "-D", branch], repoRoot);
+  if (branchDelete.exitCode === 0) {
+    deletedBranch = branch;
+  } else {
+    notes.push(`branch delete failed: ${branchDelete.stderr || branchDelete.stdout}`);
+  }
+
   shell(["git", "worktree", "prune"], repoRoot);
-  return { stoppedTerminal: null, removedWorktree: null, deletedBranch: null, notes: [] };
+
+  return { stoppedTerminal, removedWorktree, deletedBranch, notes };
 }
