@@ -133,6 +133,22 @@ describe("spawnPick — env gate (Decision 7 as amended: refuse outside a core t
   });
 });
 
+describe("spawnPick — in-flight refusal (never double-assign)", () => {
+  it("refuses when the issue already has a worktree/branch and mutates nothing", async () => {
+    // Registered FIRST so it wins over givenSpawnableRepo's empty-list default.
+    harness.respond(
+      (cmd) => cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "list",
+      () => harness.ok(`worktree /elsewhere\nHEAD abcdef0\nbranch refs/heads/${BRANCH}\n\n`),
+    );
+    givenSpawnableRepo();
+    await expect(spawnPick({ issue: ISSUE, cwd: REPO_ROOT })).rejects.toThrow(
+      /already has a worktree\/branch .* — it is in flight/,
+    );
+    expect(harness.calls.some((c) => c.cmd[0] === "git" && c.cmd[1] === "worktree" && c.cmd[2] === "add")).toBe(false);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "run")).toBe(false);
+  });
+});
+
 describe("spawnPick — happy path (worktree → hc run → hc send)", () => {
   it("runs the argv sequence worktree add → hc run pi --approve → hc send at the ADDRESS", async () => {
     givenSpawnableRepo();

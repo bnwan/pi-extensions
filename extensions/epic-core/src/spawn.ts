@@ -1,6 +1,6 @@
 import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
 import { coreRun, coreSend, isCoreEnv } from "./core";
-import { buildIssueBranch, buildIssueWorktreePath, repoNameFromRoot } from "./git";
+import { buildIssueBranch, buildIssueWorktreePath, parseGitWorktreeList, repoNameFromRoot } from "./git";
 import { buildSpawnPrompt } from "./prompts";
 import { shellOrThrow } from "./shell";
 import type { SpawnRecord } from "./types";
@@ -52,6 +52,14 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
   const branch = buildIssueBranch(repoName, options.issue);
   const worktree = buildIssueWorktreePath(repoRoot, repoName, options.issue);
   const agent = `${AGENT_PREFIX}${options.issue}`;
+
+  // Never double-assign: refuse when the issue already has a worktree/branch.
+  const worktrees = parseGitWorktreeList(
+    shellOrThrow(["git", "worktree", "list", "--porcelain"], options.cwd),
+  );
+  if (worktrees.some((w) => w.branch === branch || w.path === worktree)) {
+    throw new Error(`Issue #${options.issue} already has a worktree/branch (${branch}) — it is in flight.`);
+  }
 
   notify(`Creating worktree ${worktree} on ${branch}…`);
   const base = options.baseBranch ?? DEFAULT_BASE_BRANCH;
