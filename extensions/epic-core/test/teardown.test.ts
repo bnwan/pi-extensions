@@ -132,6 +132,35 @@ afterEach(() => {
   }
 });
 
+describe("teardownIssue — branch delete is merged-PR-gated (never destroy an unmerged branch)", () => {
+  it("keeps the local branch and notes when no merged PR exists for it", async () => {
+    let killed = false;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        return harness.ok("");
+      },
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => harness.ok(killed ? getRecord({ state: "finished", status: null }) : getRecord()),
+    );
+    // Registered FIRST: no merged PR for the branch.
+    harness.respond((cmd) => cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list", () => harness.ok("[]"));
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT);
+
+    expect(result.deletedBranch).toBe(null);
+    expect(result.removedWorktree).toBe(WORKTREE);
+    expect(result.notes).toEqual([
+      expect.stringMatching(/NOT deleted — no merged PR found for it/),
+    ]);
+    expect(harness.calls.some((c) => c.cmd[0] === "git" && c.cmd[1] === "branch" && c.cmd[2] === "-D")).toBe(false);
+  });
+});
+
 describe("teardownIssue — happy path", () => {
   it("stops the terminal (rm once finished), removes the worktree, deletes the merged-PR branch, prunes", async () => {
     // The kill flips the terminal: every get after it reports finished.
