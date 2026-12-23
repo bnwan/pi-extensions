@@ -329,6 +329,28 @@ describe("teardownIssue — terminal vanishes between lookup and get", () => {
   });
 });
 
+describe("teardownIssue — unreportable live cwd is fail-closed (never delete on unknowns)", () => {
+  it("keeps the worktree + branch while a live terminal's cwd cannot be verified", async () => {
+    // Registered FIRST: hc get returns a live record WITHOUT a cwd field —
+    // normalizeTerminalRecord defaults it to "" — which cannot be compared to
+    // the worktree. Deleting the worktree would fail open onto a live agent.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
+      harness.ok(JSON.stringify({ address: "t9", name: AGENT, state: "live", status: { app: "pi", state: "working" }, turn: 3 })),
+    );
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT);
+
+    expect(result.terminalStillLive).toBe(true);
+    expect(result.removedWorktree).toBe(null);
+    expect(result.deletedBranch).toBe(null);
+    expect(result.notes).toEqual([
+      "terminal imp-7 (t9) is live but its cwd is unreportable — cannot verify it sits in the worktree; worktree and branch kept",
+    ]);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && ["kill", "rm"].includes(c.cmd[1]!))).toBe(false);
+  });
+});
+
 describe("teardownIssue — happy path", () => {
   it("stops the terminal (rm once finished), removes the worktree, deletes the merged-PR branch, prunes", async () => {
     // The kill flips the terminal: every get after it reports finished.
