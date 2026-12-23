@@ -155,18 +155,71 @@ export function coreRm(address: string): ShellResult {
 }
 
 export type StopTerminalOptions = {
+  /** Test seam; defaults to a 0.5 s-backed real setTimeout. */
   sleep?: (ms: number) => Promise<void>;
   intervalMs?: number;
   timeoutMs?: number;
 };
 
+/** Poll cadence for stopTerminal (epic #1 amendment: poll every 0.5 s). */
+export const STOP_POLL_INTERVAL_MS = 500;
+/** Give up after 10 s and leave a still-live terminal alone (never rm live). */
+export const STOP_POLL_TIMEOUT_MS = 10_000;
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
- * Stop a spawned agent terminal: kill → poll → rm (epic #1 amendment: hc rm
- * removes only FINISHED terminals, so callers poll hc get until state flips).
- * Implementation pending (TDD — cycle: rollback after a successful hc run).
+ * Stop a spawned agent terminal (spawn rollback + teardown): kill → poll → rm.
+ * `hc rm` removes only FINISHED terminals (epic #1 amendment), so after
+ * `coreKill` the terminal is polled via `coreGet` (every 0.5 s, up to 10 s)
+ * until `state === "finished"`, then `coreRm`. A terminal already finished is
+ * removed directly with `coreRm`. On a kill failure the note is recorded and
+ * the poll continues. If it is still live after the timeout, a note is
+ * recorded and the terminal is LEFT ALONE — never rm a live terminal, and the
+ * kill never widens beyond the addressed terminal. Returns notes ([] = clean
+ * stop + rm); callers surface them instead of treating them as failures.
  */
-export async function stopTerminal(address: string, _options?: StopTerminalOptions): Promise<string[]> {
-  throw new Error(`stopTerminal: implementation pending (TDD) for ${address}`);
+export async function stopTerminal(address: string, options?: StopTerminalOptions): Promise<string[]> {
+  const sleep = options?.sleep ?? defaultSleep;
+  const intervalMs = options?.intervalMs ?? STOP_POLL_INTERVAL_MS;
+  const timeoutMs = options?.timeoutMs ?? STOP_POLL_TIMEOUT_MS;
+  const notes: string[] = [];
+
+  const current = coreGet(address);
+  if (current === null) {
+    notes.push(`terminal ${address} is gone (no record) — nothing to stop or remove`);
+    return notes;
+  }
+  if (current.state !== "finished") {
+    const kill = coreKill(address);
+    if (kill.exitCode !== 0) {
+      notes.push(`hc kill failed for ${address}: ${kill.stderr || kill.stdout} (continuing to poll)`);
+    }
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const polled = coreGet(address);
+      if (polled === null) {
+        notes.push(`terminal ${address} disappeared while stopping — nothing to remove`);
+        return notes;
+      }
+      if (polled.state === "finished") {
+        break;
+      }
+      if (Date.now() >= deadline) {
+        notes.push(
+          `terminal ${address} still live after ${timeoutMs} ms — not removed (never rm a live terminal)`,
+        );
+        return notes;
+      }
+      await sleep(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
+    }
+  }
+
+  const rm = coreRm(address);
+  if (rm.exitCode !== 0) {
+    notes.push(`hc rm failed for ${address}: ${rm.stderr || rm.stdout}`);
+  }
+  return notes;
 }
 
 /** Set labels on a terminal (`hc label <t> k=v...`; `k=` removes). */
