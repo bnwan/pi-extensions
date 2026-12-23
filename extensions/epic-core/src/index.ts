@@ -1,14 +1,35 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 
+import { teardownIssue } from "./check";
 import { coreLs, isCoreEnv } from "./core";
+import { resolveProjectDir } from "./projectDir";
+import { spawnPick } from "./spawn";
 
 /**
- * Minimal epic-core extension surface (issue #2): only a `/epic-core-status`
- * command printing the core-env detection and the live terminal count, so the
- * extension loads on the VPS pi for fixture capture. The four tools
- * (epic_next_picks / epic_spawn / epic_check / epic_teardown on herdr-core)
- * arrive in Children B and C.
+ * Minimal epic-core extension surface (issue #2's /epic-core-status command
+ * plus issue #3's spawn + teardown tools; #2's index comment): the four epic
+ * tools arrive in Children B (this slice: epic_spawn, epic_teardown) and C
+ * (epic_next_picks, epic_check on core). Child A kept only the status command
+ * so the extension loads on the VPS pi for fixture capture.
  */
+
+/** Shared optional parameter: run the tool against another repo than the session cwd. */
+const PROJECT_DIR_PARAM = Type.String({
+  description:
+    "Path to the project root — the repo whose epic is being coordinated. " +
+    "Defaults to the session's working directory; pass it when the session was " +
+    "started outside the repo (e.g. when pi runs in a core terminal elsewhere).",
+});
+
+/** Shared optional parameter: target another machine's core for the agent. */
+const MACHINE_PARAM = Type.String({
+  description:
+    "Target core machine for the agent terminal (hc run --on <machine>) — core-to-core: " +
+    "only run accepts --on; every later lifecycle call addresses the terminal by the " +
+    "machine-prefixed address it returns. Default: the local core (Decision 7 as amended).",
+});
+
 export default function epicCoreApplication(pi: ExtensionAPI) {
   pi.registerCommand("epic-core-status", {
     description: "Show herdr-core (hc) status: env detection + live terminal count",
@@ -29,6 +50,114 @@ export default function epicCoreApplication(pi: ExtensionAPI) {
         }
       }
       ctx.ui.notify(lines.join("\n"), "info");
+    },
+  });
+
+  // ── epic_spawn — spawn one pick as a pi agent in a core terminal (skill step 6) ──
+  pi.registerTool({
+    name: "epic_spawn",
+    label: "Epic spawn",
+    description:
+      "Spawn one issue as a visible pi agent in its own worktree + herdr-core terminal: git worktree add, " +
+      "then `hc run --bg --name imp-<n> --cwd <worktree> -- pi --approve` and the implementer prompt pasted via " +
+      "`hc send`. Refuses when the issue already has a worktree/branch, and rolls the worktree, branch and " +
+      "terminal back when any step fails. Requires running inside a herdr core terminal (HC_SCOPE set).",
+    promptSnippet: "Spawn an issue as a pi agent in a herdr-core terminal",
+    promptGuidelines: [
+      "Use epic_spawn for each confirmed NEXT UP pick after epic_next_picks — it creates the worktree and the agent terminal in one call.",
+      "Pass gate=true for high-risk picks (the agent stops before PR creation); pass epic=<epic number> to label the agent epic=<e> issue=<n>; dry_run=true prints the exact calls and creates nothing.",
+    ],
+    parameters: Type.Object({
+      issue_number: Type.Number({ description: "Issue number to spawn" }),
+      gate: Type.Optional(
+        Type.Boolean({
+          description: "High-risk pick: the agent stops before PR creation for a manual pre-PR review (default false)",
+        }),
+      ),
+      epic: Type.Optional(
+        Type.Number({
+          description: "Epic issue number to label the agent with (epic=<e>, issue=<n>). Optional — labels are opportunistic (CALL-3).",
+        }),
+      ),
+      machine: Type.Optional(MACHINE_PARAM),
+      dry_run: Type.Optional(
+        Type.Boolean({ description: "Print the exact hc/git calls and perform no mutation (Decision 8)" }),
+      ),
+      base_branch: Type.Optional(
+        Type.String({ description: "Base branch for the issue worktree (default main)" }),
+      ),
+      project_dir: Type.Optional(PROJECT_DIR_PARAM),
+    }),
+    async execute(_toolCallId, params, _signal, onUpdate, ctx) {
+      const record = await spawnPick({
+        issue: params.issue_number,
+        cwd: resolveProjectDir(params, ctx.cwd),
+        gate: params.gate,
+        epic: params.epic,
+        machine: params.machine,
+        dryRun: params.dry_run,
+        baseBranch: params.base_branch,
+        notify: (message) => onUpdate?.({ content: [{ type: "text", text: message }], details: {} }),
+      });
+      pi.appendEntry("epic-next:spawn", { ...record, dryRun: params.dry_run === true });
+      const lines = params.dry_run === true
+        ? [
+            `DRY RUN for #${record.issue} — no worktree or terminal was created.`,
+            `  worktree would be: ${record.worktree}`,
+            `  branch would be:   ${record.branch}`,
+            "The exact hc/git calls were printed as progress updates above.",
+          ]
+        : [
+            `Spawned #${record.issue} as ${record.agent}:`,
+            `  worktree: ${record.worktree}`,
+            `  branch:   ${record.branch}`,
+            `  terminal: ${record.terminal ?? "(unresolved)"}`,
+            `  gate:     ${record.gate}`,
+            "The agent follows /skill:implementer end-to-end and will report back in its terminal.",
+          ];
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: { record, dryRun: params.dry_run === true },
+      };
+    },
+  });
+
+  // ── epic_teardown — post-merge cleanup on core (skill step 8 §4) ──
+  pi.registerTool({
+    name: "epic_teardown",
+    label: "Epic teardown",
+    description:
+      "Tear a MERGED issue down: stop its imp-<n> core terminal (kill → poll to finished → remove; only the " +
+      "terminal whose cwd is the issue worktree), remove the issue worktree, delete the local branch (only when " +
+      "a MERGED PR exists for it), and prune. Use only after the issue's PR is merged — the merge itself is " +
+      "merge_and_cleanup's / the orchestrator's job. Requires running inside a herdr core terminal (HC_SCOPE set).",
+    promptSnippet: "Tear down a merged issue's agent terminal, worktree, and branch",
+    promptGuidelines: [
+      "Use epic_teardown after the issue's PR is merged and the user asked for cleanup or the next pick should take the freed slot.",
+    ],
+    parameters: Type.Object({
+      issue_number: Type.Number({ description: "Merged issue number to tear down" }),
+      machine: Type.Optional(MACHINE_PARAM),
+      project_dir: Type.Optional(PROJECT_DIR_PARAM),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const result = await teardownIssue(params.issue_number, resolveProjectDir(params, ctx.cwd), {
+        machine: params.machine,
+      });
+      pi.appendEntry("epic-next:teardown", { issue: params.issue_number, ...result });
+      const lines = [
+        `Tore down #${params.issue_number}:`,
+        `  stopped terminal: ${result.stoppedTerminal ?? "(none)"}`,
+        `  removed worktree: ${result.removedWorktree ?? "(none)"}`,
+        `  deleted branch:  ${result.deletedBranch ?? "(none)"}`,
+      ];
+      for (const note of result.notes) {
+        lines.push(`  note: ${note}`);
+      }
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: { result },
+      };
     },
   });
 }
