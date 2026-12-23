@@ -66,6 +66,17 @@ export type SpawnRecord = {
   spawnedAt: string;
 };
 
+export type CheckTerminalRow = {
+  /** The address every later lifecycle call must use (never the name). */
+  address: string;
+  state: "live" | "finished";
+  /**
+   * The resolved status: the raw one for live terminals, the explicit
+   * `finished(exit N)` outcome for finished ones (Decision 8 + amendment).
+   */
+  status: string | null;
+};
+
 export type CheckRow = {
   issue: number;
   agent: string | null;
@@ -83,4 +94,11 @@ export type CheckRow = {
    * calls `coreGet` only for those); null otherwise.
    */
   labels: Record<string, string> | null;
+  /**
+   * Every `imp-<n>` terminal for the issue across machines (Decision 7:
+   * names are per-machine), in `hc ls --all` order — terminals[0] is the row
+   * owner whose fields the row carries; the rest are listed for visibility
+   * (their exit outcomes surface here without overwriting the owner).
+   */
+  terminals: CheckTerminalRow[];
 };

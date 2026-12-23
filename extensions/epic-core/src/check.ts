@@ -1,5 +1,5 @@
 import { AGENT_PREFIX } from "./constants";
-import { coreFind, coreGet, coreLs, isCoreEnv, stopTerminal } from "./core";
+import { coreFind, coreGet, coreLs, isCoreEnv, stopTerminal, type CoreTerminal } from "./core";
 import {
   buildIssueBranch,
   buildIssueWorktreePath,
@@ -18,13 +18,36 @@ import type { CheckRow } from "./types";
  * an open PR — with the agent's state at the time of the call.
  *
  * Same three sources and Map merge as epic-next's `runEpicCheck`; the rows
- * gain the core terminal's `turn` and its address (`terminal`, keyed by the
- * terminal — never the name, per Decision 7 as amended). Outside a core the
- * terminal source is simply empty (the `herdrAgentList` soft-fail analog);
- * `coreLs()` itself stays loud — it throws when hc fails.
+ * carry the core terminal's `turn` and its address (`terminal`, addressed —
+ * never named — per Decision 7 as amended). One row per issue; its agent
+ * fields come from the FIRST matching terminal in `hc ls --all` order and are
+ * never overwritten by a later same-issue terminal (names are per-machine, so
+ * duplicates are possible across machines) — the extras keep their own
+ * resolved state in `terminals`, so a finished exit outcome is never replaced
+ * by a live sibling's status and labels never leak across terminals.
+ *
+ * Outside a core — or when `hc ls --all` fails inside one — the terminal
+ * source is empty and an on-note says the agent states are unreported (the
+ * `herdrAgentList` soft-fail analog; worktree/PR rows still surface, and the
+ * adapter's loudness is reserved for the paths that must fail loudly).
  */
-export function runEpicCheck(cwd: string): CheckRow[] {
-  const terminals = isCoreEnv() ? coreLs() : [];
+export function runEpicCheck(
+  cwd: string,
+  options?: { onNote?: (message: string) => void },
+): CheckRow[] {
+  const onNote = options?.onNote ?? (() => {});
+  let terminals: CoreTerminal[] = [];
+  if (isCoreEnv()) {
+    try {
+      terminals = coreLs();
+    } catch (error) {
+      onNote(
+        `core terminals could not be read — agent states not checked (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
+  } else {
+    onNote("core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked");
+  }
   const worktrees = parseGitWorktreeList(
     shellOrThrow(["git", "worktree", "list", "--porcelain"], cwd),
   );
@@ -44,6 +67,7 @@ export function runEpicCheck(cwd: string): CheckRow[] {
         branch: null,
         pr: null,
         labels: null,
+        terminals: [],
       };
       rows.set(issue, row);
     }
@@ -54,22 +78,44 @@ export function runEpicCheck(cwd: string): CheckRow[] {
     const named = terminal.name?.match(/^imp-(\d+)$/);
     if (named) {
       const row = touch(Number(named[1]));
-      row.agent = terminal.name;
-      row.terminal = terminal.address;
-      row.turn = terminal.turn;
+      // Resolve this terminal's own state first; extras only ever APPEND.
+      // `hc ls --all` does not carry an authoritative exit outcome (epic #1
+      // amendment) — trust the per-terminal `hc get` when it succeeds (the
+      // N+1 cost is accepted at ≤ cap + a handful of terminals), fall back to
+      // the ls-recorded code, else `?`. The status distinguishes finished
+      // explicitly so a crashed agent is never read as idle (Decision 8).
+      let resolved =
+        terminal.state === "finished"
+          ? `finished(exit ${terminal.exit_code ?? "?"})`
+          : terminal.status;
+      let labels: Record<string, string> | null = null;
       if (terminal.state === "finished") {
-        // `hc ls --all` carries no authoritative exit outcome (epic #1
-        // amendment) — fetch exit_code (and labels) per finished terminal;
-        // the N+1 cost is accepted at ≤ cap + a handful of terminals. The
-        // status distinguishes finished explicitly so a crashed agent is
-        // never read as idle; labels surface only on these rows (Decision 8).
-        const detail = coreGet(terminal.address);
-        row.status = `finished(exit ${detail?.exit_code ?? "?"})`;
-        if (detail !== null && detail.labels !== null) {
-          row.labels = detail.labels;
+        try {
+          const detail = coreGet(terminal.address);
+          if (detail !== null) {
+            if (detail.exit_code !== null) {
+              resolved = `finished(exit ${detail.exit_code})`;
+            }
+            labels = detail.labels;
+          }
+        } catch {
+          // One malformed get record degrades to the ls fallback (above) — a
+          // single bad record must not abort the whole check.
         }
-      } else {
-        row.status = terminal.status;
+      }
+      row.terminals.push({ address: terminal.address, state: terminal.state, status: resolved });
+      if (row.agent === null) {
+        // First-seen terminal owns the row (the same first-match determinism
+        // coreFind uses); later terminals never overwrite it.
+        row.agent = terminal.name;
+        row.terminal = terminal.address;
+        row.turn = terminal.turn;
+        row.status = resolved;
+        if (terminal.state === "finished") {
+          // Labels surface from the owning terminal's get only (Decision 8);
+          // other terminals' labels cannot leak onto the row.
+          row.labels = labels;
+        }
       }
     }
   }

@@ -201,6 +201,32 @@ describe("runEpicPipeline — core state inputs", () => {
     expect(harness.calls.some((c) => c.cmd[0] === "hc")).toBe(false);
   });
 
+  it("degrades the agent source when hc ls fails inside a core — the mandated note, sync still runs", () => {
+    // M2 (adversarial pre-review): epic-next's herdrAgentList soft-failed; the
+    // port must reach the same degraded path (note + empty terminals), not
+    // abort the coordinator run (the living-plan comment still gets patched).
+    process.env.HC_SCOPE = "test-core";
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "--version", () => harness.ok("hc 0.1.23"));
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.fail("core daemon unreachable"),
+    );
+    givenEpicRepo();
+    givenComments("");
+
+    const result = runEpicPipeline({ epic: 1, cwd: REPO_ROOT, dryRun: true });
+
+    expect(result.notes).toEqual([
+      "core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked",
+    ]);
+    expect(result.picks.inFlight).toEqual([{ number: 2, reason: "open PR #12 (repo/issue-2)" }]);
+    expect(result.picks.picks.map((p) => p.number)).toEqual([4, 7]);
+    // cap 2 is unaffected; #7 and #8 are ready (agent states invisible).
+    expect(result.picks.ready.map((r) => r.number)).toEqual([4, 7, 8]);
+    expect(result.report).toContain(
+      "NOTE: core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked",
+    );
+  });
+
   it("patches the epic's plan comment in place, preserving the stable reference", () => {
     process.env.HC_SCOPE = "test-core";
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "--version", () => harness.ok("hc 0.1.23"));

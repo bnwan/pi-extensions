@@ -27,7 +27,7 @@ import {
   patchIssueComment,
   timelineCrossRefs,
 } from "./github";
-import { coreLs, isCoreEnv } from "./core";
+import { coreLs, isCoreEnv, type CoreTerminal } from "./core";
 import { extractAncestry, extractBlockedBy, extractFilePaths } from "./issueBody";
 import { computeNextPicks, filesOverlap } from "./picks";
 import { shellOrThrow } from "./shell";
@@ -93,8 +93,19 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
     shellOrThrow(["git", "worktree", "list", "--porcelain"], options.cwd),
   );
   const coreEnv = isCoreEnv();
-  const coreTerminals = coreEnv ? coreLs() : [];
-  if (!coreEnv) {
+  let coreTerminals: CoreTerminal[] = [];
+  if (coreEnv) {
+    // epic-next's herdrAgentList soft-failed to [] on error; the degraded
+    // path still reaches the mandated note instead of aborting the entire
+    // coordinator run (the living-plan comment keeps getting patched).
+    try {
+      coreTerminals = coreLs();
+    } catch {
+      notes.push(
+        "core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked",
+      );
+    }
+  } else {
     notes.push(
       "core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked",
     );

@@ -25,23 +25,30 @@ const PICKS_DESCRIPTION = [
   "epic's living-plan status comment. Returns the full report. Runs gh/git/hc — takes a few seconds.",
 ].join(" ");
 
+/** The bracket text for a resolved status: `finished(exit N)` renders as `finished exit N`. */
+function statusBracket(status: string | null): string {
+  const finished = status?.match(/^finished\(exit (.*)\)$/);
+  return finished ? `finished exit ${finished[1]}` : (status ?? "unknown");
+}
+
 /**
- * One check row, formatted (skill "Monitoring"). While the agent works the
- * bracket carries its turn — `[working turn 3]`; a finished terminal prints
- * the explicit exit outcome — `[finished exit 1]` — so a crashed agent is
- * never read as idle; a statusless live agent shows `[unknown]`. The core
- * terminal's address (not a pane id) rides along, and surfaced labels print
- * beside the agent when `hc` reports any.
+ * One check row, formatted (skill "Monitoring"). While the agent is in
+ * progress the bracket carries its turn — `[working turn 3]`, `[blocked turn
+ * 1]` (a done agent prints `[done]`); a finished terminal prints the explicit
+ * exit outcome — `[finished exit 1]` — so a crashed agent is never read as
+ * idle; a statusless live agent shows `[unknown]`. The core terminal's
+ * address (not a pane id) rides along, surfaced labels print beside the agent
+ * when `hc` reports any, and duplicate terminals beyond the row owner are
+ * listed with their resolved states.
  */
 export function formatCheckRow(row: CheckRow): string {
   const parts = [`#${row.issue}:`];
   if (row.agent) {
-    const finished = row.status?.match(/^finished\(exit (.*)\)$/);
-    const bracket = finished
-      ? `finished exit ${finished[1]}`
-      : row.status !== null && row.turn !== null
+    const inProgress = row.status === "working" || row.status === "blocked";
+    const bracket =
+      inProgress && row.status !== null && row.turn !== null
         ? `${row.status} turn ${row.turn}`
-        : (row.status ?? "unknown");
+        : statusBracket(row.status);
     parts.push(`agent ${row.agent} [${bracket}] (terminal ${row.terminal ?? "?"})`);
     if (row.labels !== null && Object.keys(row.labels).length > 0) {
       const labels = Object.entries(row.labels)
@@ -49,6 +56,10 @@ export function formatCheckRow(row: CheckRow): string {
         .join(" ");
       parts.push(`labels ${labels}`);
     }
+  }
+  const extras = row.terminals.slice(1);
+  if (extras.length > 0) {
+    parts.push(`also ${extras.map((terminal) => `${terminal.address} [${statusBracket(terminal.status)}]`).join(", ")}`);
   }
   if (row.worktree) {
     parts.push(`worktree ${row.branch ?? row.worktree}`);
@@ -181,8 +192,11 @@ export default function epicCoreApplication(pi: ExtensionAPI) {
       project_dir: Type.Optional(PROJECT_DIR_PARAM),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const rows = runEpicCheck(resolveProjectDir(params, ctx.cwd));
-      const lines = checkReportLines(rows);
+      const noteLines: string[] = [];
+      const rows = runEpicCheck(resolveProjectDir(params, ctx.cwd), {
+        onNote: (message) => noteLines.push(message),
+      });
+      const lines = [...noteLines, ...checkReportLines(rows)];
       return {
         content: [{ type: "text", text: lines.join("\n") }],
         details: { rows },
@@ -194,8 +208,12 @@ export default function epicCoreApplication(pi: ExtensionAPI) {
   pi.registerCommand("epic-check", {
     description: "Show live status of in-flight epic agents, worktrees, and PRs on herdr-core",
     handler: async (args, ctx) => {
-      const rows = runEpicCheck(resolveProjectDir({ project_dir: args }, ctx.cwd));
-      ctx.ui.notify(checkReportLines(rows).join("\n"), "info");
+      const noteLines: string[] = [];
+      const rows = runEpicCheck(resolveProjectDir({ project_dir: args }, ctx.cwd), {
+        onNote: (message) => noteLines.push(message),
+      });
+      const text = [...noteLines, ...checkReportLines(rows)].join("\n");
+      ctx.ui.notify(text, "info");
     },
   });
 
@@ -313,16 +331,9 @@ export default function epicCoreApplication(pi: ExtensionAPI) {
   });
 }
 
-/** The check tool/command text: an honest note outside a core, then the rows. */
+/** The check tool text: notes first (un-reportable agent states) go before the rows. */
 function checkReportLines(rows: CheckRow[]): string[] {
-  const lines =
-    rows.length === 0
-      ? ["No in-flight epic work found (no imp-* terminals, issue worktrees, or open issue PRs)."]
-      : rows.map(formatCheckRow);
-  if (!isCoreEnv()) {
-    lines.push(
-      "core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked; rows below are worktree/PR-sourced",
-    );
-  }
-  return lines;
+  return rows.length === 0
+    ? ["No in-flight epic work found (no imp-* terminals, issue worktrees, or open issue PRs)."]
+    : rows.map(formatCheckRow);
 }
