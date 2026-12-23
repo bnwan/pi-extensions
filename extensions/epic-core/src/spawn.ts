@@ -100,6 +100,14 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
     });
     terminalAddress = started.address;
 
+    // Drive it: the agent follows /skill:implementer end-to-end. hc send
+    // pastes and presses Enter — no --wait, so agents run in parallel.
+    notify(`Prompting ${agent} (gate=${options.gate === true})…`);
+    coreSend(
+      started.address,
+      buildSpawnPrompt({ issue: options.issue, worktree, gate: options.gate === true }),
+    );
+
     // Labels are opportunistic (CALL-3): epic/issue when known, nothing otherwise.
     if (options.epic !== undefined) {
       coreLabel(started.address, [`epic=${options.epic}`, `issue=${options.issue}`]);
