@@ -116,7 +116,7 @@ describe("runEpicCheck", () => {
     // repo a matching worktree + open PR so all three signals land in one row.
     const parsed = JSON.parse(fixture("ls-working.json")) as { terminals: Record<string, unknown>[] };
     parsed.terminals = parsed.terminals.map((t) =>
-      t.name === "imp-1" ? { ...t, name: "imp-5" } : t,
+      t.name === "imp-1" ? { ...t, name: "imp-5", cwd: "/repo-issue-5" } : t,
     );
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
       harness.ok(JSON.stringify(parsed)),
@@ -143,7 +143,7 @@ describe("runEpicCheck", () => {
         branch: "repo/issue-5",
         pr: 15,
         labels: null,
-        terminals: [{ address: "vps/t7", state: "live", status: "working" }],
+        terminals: [{ address: "vps/t7", state: "live", status: "working", turn: 0 }],
       },
     ]);
   });
@@ -153,7 +153,7 @@ describe("runEpicCheck", () => {
     // come from the per-terminal hc get (epic #1 amendment — ls lacks them).
     // get-finished.json is the captured killed-terminal record (exit_code 0).
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
-      harness.ok(lsOutput([{ address: "vps/t4", name: "imp-9", state: "finished", turn: 1 }])),
+      harness.ok(lsOutput([{ address: "vps/t4", name: "imp-9", cwd: "/repo-issue-9", state: "finished", turn: 1 }])),
     );
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () => harness.ok(fixture("get-finished.json")));
     givenEmptyRepoSignals();
@@ -171,7 +171,7 @@ describe("runEpicCheck", () => {
         branch: null,
         pr: null,
         labels: { "herdr.seen": "1" },
-        terminals: [{ address: "vps/t4", state: "finished", status: "finished(exit 0)" }],
+        terminals: [{ address: "vps/t4", state: "finished", status: "finished(exit 0)", turn: 1 }],
       },
     ]);
     expect(harness.calls.some((c) => c.cmd.join(" ") === "hc get vps/t4 --json")).toBe(true);
@@ -179,7 +179,7 @@ describe("runEpicCheck", () => {
 
   it("reports finished(exit 1) for a crashed agent — never read as idle — with epic/issue labels", async () => {
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
-      harness.ok(lsOutput([{ address: "t3", name: "imp-4", state: "finished", turn: 2 }])),
+      harness.ok(lsOutput([{ address: "t3", name: "imp-4", cwd: "/repo-issue-4", state: "finished", turn: 2 }])),
     );
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
       // The spawned-agent label shape: epic=<e> issue=<n> set by hc label.
@@ -210,14 +210,14 @@ describe("runEpicCheck", () => {
         branch: null,
         pr: null,
         labels: { epic: "1", issue: "4" },
-        terminals: [{ address: "t3", state: "finished", status: "finished(exit 1)" }],
+        terminals: [{ address: "t3", state: "finished", status: "finished(exit 1)", turn: 2 }],
       },
     ]);
   });
 
   it("falls back to finished(exit ?) when the per-terminal get fails — finished is never misread as idle", async () => {
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
-      harness.ok(lsOutput([{ address: "t3", name: "imp-6", state: "finished" }])),
+      harness.ok(lsOutput([{ address: "t3", name: "imp-6", cwd: "/repo-issue-6", state: "finished" }])),
     );
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () => harness.fail("not_found"));
     givenEmptyRepoSignals();
@@ -235,7 +235,7 @@ describe("runEpicCheck", () => {
         branch: null,
         pr: null,
         labels: null,
-        terminals: [{ address: "t3", state: "finished", status: "finished(exit ?)" }],
+        terminals: [{ address: "t3", state: "finished", status: "finished(exit ?)", turn: null }],
       },
     ]);
   });
@@ -266,13 +266,25 @@ describe("runEpicCheck", () => {
     ]);
   });
 
-  it("keeps both duplicate imp-<n> terminals visible across machines; the first-seen terminal owns the row", async () => {
+  it("keeps both duplicate imp-<n> terminals visible across machines; the most-significant terminal owns the row", async () => {
     // M1 (adversarial pre-review): names are per-machine (Decision 7), so
-    // `hc ls --all` can return two imp-<n> terminals. Fields are set once
-    // (first-seen) — a later live sibling can never replace a finished exit
-    // outcome and never leaks its labels; every address stays listed.
+    // `hc ls --all` can return three imp-<n> terminals. The row owner is the
+    // most-significant terminal (working > blocked > live-other > finished,
+    // then turn desc, then address asc) — deterministically, regardless of
+    // hc's ls order (round 2: order-independent ownership) — and a finished
+    // or idle sibling can never overwrite it; every address stays listed.
+    // Round 2: attribution is repo-scoped, so the captured cwds are mapped
+    // onto this repo's issue worktrees (spawn always runs the agent there).
+    const parsed = JSON.parse(fixture("synthetic-duplicate-names.json")) as {
+      terminals: Record<string, unknown>[];
+    };
+    parsed.terminals = parsed.terminals.map((t) =>
+      t.name === "imp-1" || t.name === "imp-2"
+        ? { ...t, cwd: `/repo-issue-${String(t.name).slice(4)}` }
+        : t,
+    );
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
-      harness.ok(fixture("synthetic-duplicate-names.json")),
+      harness.ok(JSON.stringify(parsed)),
     );
     // The finished duplicate's get (t5; exit_code 0 per the captured ls).
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
@@ -286,8 +298,8 @@ describe("runEpicCheck", () => {
 
     expect(rows.map((r) => r.issue)).toEqual([1, 2]);
     const row1 = rows.find((r) => r.issue === 1);
-    // First-seen (vps/t9, live working) owns the row — LAST-wins (the
-    // adversarial-review's old behavior) would report vps/t1's idle status.
+    // The working terminal (vps/t9) owns the row — LAST-wins (round-1's old
+    // behavior) would report vps/t1's idle status.
     expect(row1).toEqual({
       issue: 1,
       agent: "imp-1",
@@ -299,12 +311,67 @@ describe("runEpicCheck", () => {
       pr: null,
       labels: null,
       terminals: [
-        { address: "vps/t9", state: "live", status: "working" },
-        { address: "t5", state: "finished", status: "finished(exit 0)" },
-        { address: "vps/t1", state: "live", status: "idle" },
+        { address: "vps/t9", state: "live", status: "working", turn: 3 },
+        { address: "vps/t1", state: "live", status: "idle", turn: 5 },
+        { address: "t5", state: "finished", status: "finished(exit 0)", turn: 0 },
       ],
     });
     expect(rows.find((r) => r.issue === 2)).toMatchObject({ status: "done", terminal: "t2" });
+  });
+
+  it("owns the row the same way when hc returns the duplicates in a different ls order", async () => {
+    // Round 2 (deterministic ownership): reversed ls order → the same owner.
+    const base = JSON.parse(fixture("synthetic-duplicate-names.json")) as {
+      terminals: Record<string, unknown>[];
+    };
+    const scoped = base.terminals.map((t) =>
+      t.name === "imp-1" || t.name === "imp-2"
+        ? { ...t, cwd: `/repo-issue-${String(t.name).slice(4)}` }
+        : t,
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(lsOutput([...scoped].reverse())),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
+      harness.ok(
+        JSON.stringify({ address: "t5", name: "imp-1", state: "finished", turn: 0, exit_code: 0, labels: { "herdr.seen": "1" } }),
+      ),
+    );
+    givenEmptyRepoSignals();
+
+    const rows = runEpicCheck(REPO_ROOT);
+
+    const row1 = rows.find((r) => r.issue === 1);
+    expect(row1).toMatchObject({ terminal: "vps/t9", status: "working", turn: 3, labels: null });
+    expect(row1?.terminals.map((t) => t.address)).toEqual(["vps/t9", "vps/t1", "t5"]);
+  });
+
+  it("never attributes another repo's imp-<n> terminal to this repo's issue (repo-scoped rows)", async () => {
+    // Round 2 MAJOR: `hc ls --all` is machine- and project-wide. A sibling
+    // repo's imp-7 (cwd /other/repo-issue-7) belongs to THAT repo — it must
+    // not claim our issue-9 row; an unreportable cwd cannot be attributed.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(
+        lsOutput([
+          { address: "vps/t3", name: "imp-7", cwd: "/other/repo-issue-7", state: "live", status: "working", turn: 2 },
+          { address: "t2", name: "imp-9", cwd: "", state: "live", status: "working", turn: 1 },
+          { address: "t1", name: "imp-9", cwd: "/repo-issue-9", state: "live", status: "working", turn: 4 },
+        ]),
+      ),
+    );
+    givenEmptyRepoSignals();
+
+    const rows = runEpicCheck(REPO_ROOT);
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      issue: 9,
+      agent: "imp-9",
+      status: "working",
+      terminal: "t1",
+      turn: 4,
+      terminals: [{ address: "t1", state: "live", status: "working", turn: 4 }],
+    });
   });
 
   it("reads a crashed agent before respawning — a finished primary is never replaced by a live sibling", async () => {
@@ -312,8 +379,8 @@ describe("runEpicCheck", () => {
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
       harness.ok(
         lsOutput([
-          { address: "t4", name: "imp-3", state: "finished", exit_code: 1, turn: 2 },
-          { address: "vps/t6", name: "imp-3", state: "live", status: "working", turn: 0 },
+          { address: "t4", name: "imp-3", cwd: "/repo-issue-3", state: "finished", exit_code: 1, turn: 2 },
+          { address: "vps/t6", name: "imp-3", cwd: "/repo-issue-3", state: "live", status: "working", turn: 0 },
         ]),
       ),
     );
@@ -326,20 +393,23 @@ describe("runEpicCheck", () => {
 
     const rows = runEpicCheck(REPO_ROOT);
 
+    // The live respawn owns the row (rank: working > finished) — the crashed
+    // outcome stays visible on the extra, and labels follow the owner (the
+    // live owner has none; the finished extra's labels are not leaked on).
     expect(rows).toEqual([
       {
         issue: 3,
         agent: "imp-3",
-        status: "finished(exit 1)",
-        terminal: "t4",
-        turn: 2,
+        status: "working",
+        terminal: "vps/t6",
+        turn: 0,
         worktree: null,
         branch: null,
         pr: null,
-        labels: { epic: "1", issue: "3" },
+        labels: null,
         terminals: [
-          { address: "t4", state: "finished", status: "finished(exit 1)" },
-          { address: "vps/t6", state: "live", status: "working" },
+          { address: "vps/t6", state: "live", status: "working", turn: 0 },
+          { address: "t4", state: "finished", status: "finished(exit 1)", turn: 2 },
         ],
       },
     ]);
@@ -347,7 +417,7 @@ describe("runEpicCheck", () => {
 
   it("falls back to the ls-recorded exit code when the get record is malformed", async () => {
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
-      harness.ok(lsOutput([{ address: "t3", name: "imp-5", state: "finished", exit_code: 1 }])),
+      harness.ok(lsOutput([{ address: "t3", name: "imp-5", cwd: "/repo-issue-5", state: "finished", exit_code: 1 }])),
     );
     // A malformed get record throws inside the parser — one bad row must
     // not abort the whole check (the check degrades to the ls fallback).
@@ -367,7 +437,7 @@ describe("runEpicCheck", () => {
   it("reports a live blocked agent from the captured fixture (imp-1b renamed issue-side)", async () => {
     const parsed = JSON.parse(fixture("ls-blocked.json")) as { terminals: Record<string, unknown>[] };
     parsed.terminals = parsed.terminals.map((t) =>
-      t.name === "imp-1b" ? { ...t, name: "imp-12" } : t,
+      t.name === "imp-1b" ? { ...t, name: "imp-12", cwd: "/repo-issue-12" } : t,
     );
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
       harness.ok(JSON.stringify(parsed)),
@@ -377,8 +447,9 @@ describe("runEpicCheck", () => {
     const rows = await runEpicCheck(REPO_ROOT);
 
     // Two imp-* terminals in the capture (imp-1 live done, imp-12 formerly
-    // imp-1b blocked); the pi-* noise is ignored by the name regex.
-    expect(rows.map((r) => r.issue)).toEqual([1, 12]);
+    // imp-1b blocked); the pi-* noise is ignored by the name regex. imp-1 kept
+    // its captured cwd (/home/ben/projects/markky) — foreign, so unattributed.
+    expect(rows.map((r) => r.issue)).toEqual([12]);
     const blocked = rows.find((r) => r.issue === 12);
     expect(blocked).toEqual({
       issue: 12,
@@ -390,9 +461,9 @@ describe("runEpicCheck", () => {
       branch: null,
       pr: null,
       labels: null,
-      terminals: [{ address: "vps/t8", state: "live", status: "blocked" }],
+      terminals: [{ address: "vps/t8", state: "live", status: "blocked", turn: 0 }],
     });
-    expect(rows.find((r) => r.issue === 1)).toMatchObject({ status: "done", turn: 1 });
+
   });
 
   it("tolerates a live agent with no status at all (plain program before pi reports)", async () => {
@@ -400,6 +471,7 @@ describe("runEpicCheck", () => {
       terminals: (Record<string, unknown> & { name?: string })[];
     };
     parsed.terminals[0].name = "imp-8";
+    parsed.terminals[0].cwd = "/repo-issue-8";
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
       harness.ok(JSON.stringify(parsed)),
     );
@@ -445,7 +517,7 @@ HEAD abcdef0\n\nworktree /repo-issue-3\nHEAD abcdef1\nbranch refs/heads/repo/iss
 
   it("sorts rows by issue ascending across all three sources", async () => {
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
-      harness.ok(lsOutput([{ address: "t7", name: "imp-7", state: "live", status: "working", turn: 1 }])),
+      harness.ok(lsOutput([{ address: "t7", name: "imp-7", cwd: "/repo-issue-7", state: "live", status: "working", turn: 1 }])),
     );
     // The PR lands first in ls order (issue 2), the agent later (issue 7);
     // the worktree (issue 5) sits in between.
@@ -477,7 +549,7 @@ describe("formatCheckRow", () => {
         branch: "r/issue-4",
         pr: null,
         labels: null,
-        terminals: [{ address: "vps/t7", state: "live", status: "working" }],
+        terminals: [{ address: "vps/t7", state: "live", status: "working", turn: 0 }],
       }),
     ).toBe("#4: agent imp-4 [working turn 3] (terminal vps/t7) worktree r/issue-4");
   });
@@ -494,7 +566,7 @@ describe("formatCheckRow", () => {
         branch: null,
         pr: 21,
         labels: null,
-        terminals: [{ address: "t3", state: "live", status: "blocked" }],
+        terminals: [{ address: "t3", state: "live", status: "blocked", turn: 1 }],
       }),
     ).toBe("#9: agent imp-9 [blocked turn 1] (terminal t3) open PR #21");
   });
@@ -516,7 +588,7 @@ describe("formatCheckRow", () => {
         terminal: "t9",
         turn: 1,
         ...base,
-        terminals: [{ address: "t9", state: "live", status: "done" }],
+        terminals: [{ address: "t9", state: "live", status: "done", turn: 1 }],
       }),
     ).toBe("#1: agent imp-1 [done] (terminal t9)");
     expect(
@@ -527,7 +599,7 @@ describe("formatCheckRow", () => {
         terminal: "t5",
         turn: 2,
         ...base,
-        terminals: [{ address: "t5", state: "finished", status: "finished(exit 1)" }],
+        terminals: [{ address: "t5", state: "finished", status: "finished(exit 1)", turn: 2 }],
       }),
     ).toBe("#2: agent imp-2 [finished exit 1] (terminal t5)");
     expect(
@@ -538,7 +610,7 @@ describe("formatCheckRow", () => {
         terminal: "t5",
         turn: null,
         ...base,
-        terminals: [{ address: "t5", state: "live", status: null }],
+        terminals: [{ address: "t5", state: "live", status: null, turn: null }],
       }),
     ).toBe("#3: agent imp-3 [unknown] (terminal t5)");
   });
@@ -555,7 +627,7 @@ describe("formatCheckRow", () => {
         branch: null,
         pr: 16,
         labels: { epic: "1", issue: "4" },
-        terminals: [{ address: "vps/t4", state: "finished", status: "finished(exit 0)" }],
+        terminals: [{ address: "vps/t4", state: "finished", status: "finished(exit 0)", turn: 1 }],
       }),
     ).toBe("#4: agent imp-4 [finished exit 0] (terminal vps/t4) labels epic=1 issue=4 open PR #16");
   });
@@ -590,13 +662,13 @@ describe("formatCheckRow", () => {
         pr: null,
         labels: null,
         terminals: [
-          { address: "vps/t9", state: "live", status: "working" },
-          { address: "t5", state: "finished", status: "finished(exit 0)" },
-          { address: "vps/t1", state: "live", status: "idle" },
+          { address: "vps/t9", state: "live", status: "working", turn: 3 },
+          { address: "vps/t1", state: "live", status: "idle", turn: 5 },
+          { address: "t5", state: "finished", status: "finished(exit 1)", turn: 0 },
         ],
       }),
     ).toBe(
-      "#7: agent imp-7 [working turn 3] (terminal vps/t9) also t5 [finished exit 0], vps/t1 [idle]",
+      "#7: agent imp-7 [working turn 3] (terminal vps/t9) also vps/t1 [idle], t5 [finished exit 1]",
     );
   });
 });

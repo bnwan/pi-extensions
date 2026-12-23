@@ -111,3 +111,23 @@ export function buildIssueWorktreePath(repoRoot: string, repoName: string, issue
 export function repoNameFromRoot(repoRoot: string): string {
   return basename(repoRoot);
 }
+
+/**
+ * Which of THIS repo's issues (if any) a core terminal at `cwd` belongs to.
+ * `hc ls --all` spans every machine AND every project, so a terminal is only
+ * attributed to an issue when its cwd IS this repo's issue worktree — the
+ * exact path `buildIssueWorktreePath` resolves (`spawn` runs every agent
+ * there, and teardown's guard keys on it). A foreign repo's `imp-<n>`
+ * terminal, or one whose cwd is unreportable, is never attributed (fail
+ * closed — a false "in flight" silently suppresses a pick).
+ */
+export function issueFromTerminalCwd(cwd: string, repoRoot: string, repoName: string): number | null {
+  if (cwd === "" || cwd === repoRoot) {
+    return null;
+  }
+  const issue = issueFromWorktreePath(cwd);
+  if (issue === null) {
+    return null;
+  }
+  return cwd === buildIssueWorktreePath(repoRoot, repoName, issue) ? issue : null;
+}

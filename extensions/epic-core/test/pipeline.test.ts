@@ -118,7 +118,14 @@ function givenComments(ndjson: string): void {
 /** The fixture hc ls --all with the working imp-1 renamed to a synthetic issue. */
 function fixtureLs(): string {
   const parsed = JSON.parse(fixture("ls-working.json")) as { terminals: Record<string, unknown>[] };
-  parsed.terminals = parsed.terminals.map((t) => (t.name === "imp-1" ? { ...t, name: "imp-7" } : t));
+  parsed.terminals = parsed.terminals.map((t) =>
+    // The agent terminal sits IN this repo's issue worktree (spawn always
+    // runs the agent there); the fixture's /home/ben cwd is foreign and
+    // would be repo-scoped away.
+    t.name === "imp-1"
+      ? { ...t, name: "imp-7", cwd: "/repo-issue-7" }
+      : t,
+  );
   parsed.terminals.push({ address: "t2", name: "pi-recovery", cwd: "/repo-issue-8", state: "live", status: "done", turn: 0, agent: "pi" });
   return JSON.stringify(parsed);
 }
@@ -196,15 +203,51 @@ describe("runEpicPipeline — core state inputs", () => {
     expect(result.picks.inFlight).toEqual([{ number: 2, reason: "open PR #12 (repo/issue-2)" }]);
     expect(result.picks.picks.map((p) => p.number)).toEqual([4, 7]);
     expect(result.picks.ready.map((r) => r.number)).toEqual([4, 7, 8]);
-    expect(result.report).toContain("NOTE: core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked");
+    expect(result.report).toContain(
+      "NOTE: core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked",
+    );
     // No hc invocation at all outside a core (the env check short-circuits).
     expect(harness.calls.some((c) => c.cmd[0] === "hc")).toBe(false);
   });
 
-  it("degrades the agent source when hc ls fails inside a core — the mandated note, sync still runs", () => {
+  it("never lets another repo's imp-<n> terminal mark this epic's issue in-flight (repo-scoped attribution)", () => {
+    // Round 2 MAJOR: `hc ls --all` spans machines AND projects. A sibling
+    // repo's imp-4 (cwd /other/repo-issue-4) must not suppress OUR #4 pick;
+    // the same rule covers the cwd fallback (issueFromWorktreePath) so a
+    // foreign terminal can never create in-flight state here.
+    process.env.HC_SCOPE = "test-core";
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "--version", () => harness.ok("hc 0.1.23"));
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(
+        JSON.stringify({
+          hidden_finished: 0,
+          machines: [],
+          terminals: [
+            { address: "vps/t3", name: "imp-4", cwd: "/other/repo-issue-4", state: "live", status: "working", turn: 2, agent: "pi" },
+            { address: "t1", name: "pi-recovery", cwd: "/other/repo-issue-8", state: "live", status: "done", turn: 0, agent: "pi" },
+          ],
+        }),
+      ),
+    );
+    givenEpicRepo();
+    givenComments("");
+
+    const result = runEpicPipeline({ epic: 1, cwd: REPO_ROOT, dryRun: true });
+
+    // Only the PR-driven #2 is in-flight; #4 and #8 are pickable (cap 2 →
+    // two picks: #4, #7 — #7 ready via fixture ls? no — imp-7 is invisible
+    // here, so #7 ready via... #7 IS ready: files src/e.ts, no overlap with #4).
+    expect(result.picks.inFlight).toEqual([{ number: 2, reason: "open PR #12 (repo/issue-2)" }]);
+    expect(result.picks.ready.map((r) => r.number)).toEqual([4, 7, 8]);
+    expect(result.picks.picks.map((p) => p.number)).toEqual([4, 7]);
+  });
+
+  it("degrades the agent source when hc ls fails inside a core — the honest note, sync still runs", () => {
     // M2 (adversarial pre-review): epic-next's herdrAgentList soft-failed; the
     // port must reach the same degraded path (note + empty terminals), not
     // abort the coordinator run (the living-plan comment still gets patched).
+    // Round 2: the catch path reports the REAL failure (hc was reachable —
+    // `hc ls` itself is what failed), not "core not reachable".
     process.env.HC_SCOPE = "test-core";
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "--version", () => harness.ok("hc 0.1.23"));
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
@@ -216,14 +259,14 @@ describe("runEpicPipeline — core state inputs", () => {
     const result = runEpicPipeline({ epic: 1, cwd: REPO_ROOT, dryRun: true });
 
     expect(result.notes).toEqual([
-      "core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked",
+      "core terminals could not be read — agent states not checked (Command failed: hc ls --all --json\ncore daemon unreachable)",
     ]);
     expect(result.picks.inFlight).toEqual([{ number: 2, reason: "open PR #12 (repo/issue-2)" }]);
     expect(result.picks.picks.map((p) => p.number)).toEqual([4, 7]);
     // cap 2 is unaffected; #7 and #8 are ready (agent states invisible).
     expect(result.picks.ready.map((r) => r.number)).toEqual([4, 7, 8]);
     expect(result.report).toContain(
-      "NOTE: core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked",
+      "NOTE: core terminals could not be read — agent states not checked",
     );
   });
 

@@ -14,9 +14,10 @@ import {
 import { DEFAULT_CAP } from "./constants";
 import {
   issueFromBranch,
-  issueFromWorktreePath,
+  issueFromTerminalCwd,
   parseGitWorktreeList,
   parseOwnerRepo,
+  repoNameFromRoot,
 } from "./git";
 import {
   createIssueComment,
@@ -79,6 +80,7 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
 
   // ── Repo context ─────────────────────────────────────────────────────────
   const repoRoot = shellOrThrow(["git", "rev-parse", "--show-toplevel"], options.cwd);
+  const repoName = repoNameFromRoot(repoRoot);
   const remoteUrl = shellOrThrow(["git", "config", "--get", "remote.origin.url"], options.cwd);
   const ownerRepo = parseOwnerRepo(remoteUrl);
   if (!ownerRepo) {
@@ -96,13 +98,13 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
   let coreTerminals: CoreTerminal[] = [];
   if (coreEnv) {
     // epic-next's herdrAgentList soft-failed to [] on error; the degraded
-    // path still reaches the mandated note instead of aborting the entire
+    // path still reaches an honest note instead of aborting the entire
     // coordinator run (the living-plan comment keeps getting patched).
     try {
       coreTerminals = coreLs();
-    } catch {
+    } catch (error) {
       notes.push(
-        "core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked",
+        `core terminals could not be read — agent states not checked (${error instanceof Error ? error.message : String(error)})`,
       );
     }
   } else {
@@ -128,12 +130,22 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
     }
   }
   for (const terminal of coreTerminals) {
-    const named = terminal.name?.match(/^imp-(\d+)$/);
-    const issue =
-      named !== undefined && named !== null
-        ? Number(named[1])
-        : issueFromWorktreePath(terminal.cwd);
-    if (issue !== null && !inFlightMap.has(issue)) {
+    // Repo-scoped attribution: `hc ls --all` spans machines AND projects. A
+    // terminal only marks an issue in-flight when BOTH its name and its cwd
+    // point at THIS repo's issue worktree — a foreign repo's imp-<n> (or its
+    // worktree layout) must never silently suppress this epic's pick. This
+    // covers imp-named terminals and the cwd fallback alike; epic-next's own
+    // name-regex + worktree-path fallback semantics are unchanged within the
+    // repo, which is the scope herdr's agent list had.
+    const issue = issueFromTerminalCwd(terminal.cwd, repoRoot, repoName);
+    const namedIssue = terminal.name?.match(/^imp-(\d+)$/);
+    if (issue === null) {
+      continue;
+    }
+    if (namedIssue !== undefined && namedIssue !== null && Number(namedIssue[1]) !== issue) {
+      continue; // name and cwd disagree — cannot attribute to this repo
+    }
+    if (!inFlightMap.has(issue)) {
       inFlightMap.set(
         issue,
         `core agent ${terminal.name ?? terminal.address} (${terminal.status ?? "unknown"})`,

@@ -75,6 +75,8 @@ export type CheckTerminalRow = {
    * `finished(exit N)` outcome for finished ones (Decision 8 + amendment).
    */
   status: string | null;
+  /** The terminal's turn at `hc ls` time (extras lose nothing in the report). */
+  turn: number | null;
 };
 
 export type CheckRow = {
