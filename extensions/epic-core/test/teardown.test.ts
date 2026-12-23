@@ -161,6 +161,134 @@ describe("teardownIssue — branch delete is merged-PR-gated (never destroy an u
   });
 });
 
+describe("teardownIssue — the cwd guard (kill only the issue worktree's terminal)", () => {
+  it("never stops a terminal whose cwd is not the issue worktree (notes only, cleanup continues)", async () => {
+    // Registered FIRST: imp-7's record (both ls and get — the guard reads the
+    // get record's cwd) reports a foreign cwd.
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all",
+      () =>
+        harness.ok(
+          JSON.stringify({ terminals: [{ address: "t9", name: AGENT, cwd: "/home/x/other-repo", state: "live", status: "working", turn: 3 }] }),
+        ),
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () =>
+        harness.ok(
+          JSON.stringify({ address: "t9", name: AGENT, cwd: "/home/x/other-repo", state: "live", status: { app: "pi", state: "working" }, turn: 3, argv: ["pi", "--approve"] }),
+        ),
+    );
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT);
+
+    expect(result.stoppedTerminal).toBe(null);
+    expect(result.notes).toEqual([
+      expect.stringMatching(
+        new RegExp(`terminal ${AGENT} \\(t9\\) cwd \\(/home/x/other-repo\\) is not the issue worktree \\(${WORKTREE.replaceAll("/", "\\/")}\\) — terminal left running`),
+      ),
+    ]);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && ["kill", "rm"].includes(c.cmd[1]!))).toBe(false);
+    expect(result.removedWorktree).toBe(WORKTREE);
+    expect(result.deletedBranch).toBe(BRANCH);
+  });
+});
+
+describe("teardownIssue — already-finished terminal", () => {
+  it("rms an already-finished terminal without killing it", async () => {
+    // Registered FIRST: the terminal reports finished on every get.
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => harness.ok(getRecord({ state: "finished", status: null })),
+    );
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT);
+
+    expect(result.stoppedTerminal).toBe("t9");
+    expect(result.notes).toEqual([]);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "kill")).toBe(false);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "rm")).toBe(true);
+  });
+});
+
+describe("teardownIssue — no terminal found", () => {
+  it("notes the missing agent and still cleans worktree + branch", async () => {
+    // Registered FIRST: nothing on the local core.
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all",
+      () => harness.ok(JSON.stringify({ terminals: [] })),
+    );
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT);
+
+    expect(result.stoppedTerminal).toBe(null);
+    expect(result.notes).toEqual([expect.stringMatching(/no imp-7 terminal found on the local core — nothing to stop/)]);
+    expect(result.removedWorktree).toBe(WORKTREE);
+    expect(result.deletedBranch).toBe(BRANCH);
+  });
+});
+
+describe("teardownIssue — machine-scoped resolution (Decision 7 as amended)", () => {
+  it("stops imp-<n> on the requested machine, never the same-named local terminal", async () => {
+    let killed = false;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        return harness.ok("");
+      },
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => harness.ok(killed ? getRecord({ state: "finished", status: null }) : getRecord()),
+    );
+    // Registered FIRST: remote-first fixture — imp-7 exists BOTH locally (t9)
+    // and on vps (vps/t9); only the requested machine's may be stopped.
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all",
+      () =>
+        harness.ok(
+          JSON.stringify({
+            terminals: [
+              { address: "vps/t9", name: AGENT, cwd: WORKTREE, state: "live", status: "working", turn: 3 },
+              { address: "t9", name: AGENT, cwd: WORKTREE, state: "live", status: "working", turn: 3 },
+            ],
+          }),
+        ),
+    );
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT, { machine: "vps" });
+
+    expect(result.stoppedTerminal).toBe("vps/t9");
+    expect(harness.calls.some((c) => c.cmd.join(" ") === "hc kill vps/t9")).toBe(true);
+    expect(harness.calls.some((c) => c.cmd.join(" ") === "hc kill t9")).toBe(false);
+  });
+});
+
+describe("teardownIssue — stop timeout (never rm a live terminal)", () => {
+  it("records a note and leaves the terminal alone when it never reaches finished", async () => {
+    // get ALWAYS reports live even after kill.
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => harness.ok(getRecord()),
+    );
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT, {
+      stop: { timeoutMs: 100, intervalMs: 20, sleep: async () => {} },
+    });
+
+    expect(result.notes).toEqual([
+      expect.stringMatching(/terminal t9 still live after 100 ms — not removed \(never rm a live terminal\)/),
+    ]);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "rm")).toBe(false);
+  });
+});
+
 describe("teardownIssue — happy path", () => {
   it("stops the terminal (rm once finished), removes the worktree, deletes the merged-PR branch, prunes", async () => {
     // The kill flips the terminal: every get after it reports finished.
