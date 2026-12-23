@@ -145,4 +145,95 @@ describe("runEpicCheck", () => {
       },
     ]);
   });
+
+  it("reports a finished agent's exit outcome and labels from hc get (fixture: exit 0)", async () => {
+    // A finished imp-<n> keeps its name in hc ls; its exit_code (and labels)
+    // come from the per-terminal hc get (epic #1 amendment — ls lacks them).
+    // get-finished.json is the captured killed-terminal record (exit_code 0).
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(lsOutput([{ address: "vps/t4", name: "imp-9", state: "finished", turn: 1 }])),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () => harness.ok(fixture("get-finished.json")));
+    givenEmptyRepoSignals();
+
+    const rows = await runEpicCheck(REPO_ROOT);
+
+    expect(rows).toEqual([
+      {
+        issue: 9,
+        agent: "imp-9",
+        status: "finished(exit 0)",
+        terminal: "vps/t4",
+        turn: 1,
+        worktree: null,
+        branch: null,
+        pr: null,
+        labels: { "herdr.seen": "1" },
+      },
+    ]);
+    expect(harness.calls.some((c) => c.cmd.join(" ") === "hc get vps/t4 --json")).toBe(true);
+  });
+
+  it("reports finished(exit 1) for a crashed agent — never read as idle — with epic/issue labels", async () => {
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(lsOutput([{ address: "t3", name: "imp-4", state: "finished", turn: 2 }])),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
+      // The spawned-agent label shape: epic=<e> issue=<n> set by hc label.
+      harness.ok(
+        JSON.stringify({
+          address: "t3",
+          name: "imp-4",
+          state: "finished",
+          status: null,
+          turn: 2,
+          exit_code: 1,
+          labels: { epic: "1", issue: "4" },
+        }),
+      ),
+    );
+    givenEmptyRepoSignals();
+
+    const rows = await runEpicCheck(REPO_ROOT);
+
+    expect(rows).toEqual([
+      {
+        issue: 4,
+        agent: "imp-4",
+        status: "finished(exit 1)",
+        terminal: "t3",
+        turn: 2,
+        worktree: null,
+        branch: null,
+        pr: null,
+        labels: { epic: "1", issue: "4" },
+      },
+    ]);
+  });
+
+  it("falls back to finished(exit ?) when the per-terminal get fails — finished is never misread as idle", async () => {
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(lsOutput([{ address: "t3", name: "imp-6", state: "finished" }])),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
+      harness.ok('{"error":{"kind":"not_found"}}'),
+    );
+    givenEmptyRepoSignals();
+
+    const rows = await runEpicCheck(REPO_ROOT);
+
+    expect(rows).toEqual([
+      {
+        issue: 6,
+        agent: "imp-6",
+        status: "finished(exit ?)",
+        terminal: "t3",
+        turn: null,
+        worktree: null,
+        branch: null,
+        pr: null,
+        labels: null,
+      },
+    ]);
+  });
 });
