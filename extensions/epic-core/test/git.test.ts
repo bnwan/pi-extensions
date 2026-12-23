@@ -189,7 +189,8 @@ describe("issueFromTerminalCwd — extraction", () => {
     // `base/logical/repo` → `base/otherTree/repo`. realpathSync(root) points
     // at base/otherTree/repo — a DIFFERENT parent. Widening into it would
     // attribute base/otherTree/repo-issue-4, a directory spawn NEVER created
-    // (spawn writes beside the logical root). The physical widen may only
+    // (in this fixture spawn writes beside the LOGICAL root). The physical
+    // widen may only
     // follow an ALIASED PARENT (like /var → /private/var), never the final
     // component.
     const base = mkdtempSync(join(tmpdir(), "fin-"));
@@ -201,9 +202,6 @@ describe("issueFromTerminalCwd — extraction", () => {
       const mainRoot = join(base, "logical", "repo");
       // The foreign slot beside the symlink target: spawn never created it.
       expect(issueFromTerminalCwd(join(base, "otherTree", "repo-issue-4"), mainRoot, "repo")).toBe(null);
-      // A genuinely aliased-PARENT worktree still attributes (round-4 rule):
-      // the logical root's parent aliases base/otherTree…
-      expect(issueFromTerminalCwd(join(base, "otherTree", "repo-x", "..", "repo-issue-4"), mainRoot, "repo")).toBe(null);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
