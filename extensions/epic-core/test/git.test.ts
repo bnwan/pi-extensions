@@ -164,7 +164,6 @@ describe("issueFromTerminalCwd — extraction", () => {
     // cwd as given. With a symlink, the main root is PHYSICAL and the hc cwd
     // LOGICAL (and the reverse) — both attribute; a foreign layout stays
     // unattributed. Fully deterministic: the alias is created in the test.
-    const { symlinkSync } = require("node:fs") as typeof import("node:fs");
     const base = mkdtempSync(join(tmpdir(), "dual-"));
     try {
       const mainRoot = join(base, "xrepro", "main");
@@ -180,6 +179,31 @@ describe("issueFromTerminalCwd — extraction", () => {
       expect(issueFromTerminalCwd(join(physicalCwd, "src"), join(base, "xrepro", "main"), "main")).toBe(4);
       // Foreign layout: still fail closed.
       expect(issueFromTerminalCwd(join(base, "elsewhere", "xdir-issue-4"), physicalMain, "main")).toBe(null);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("never mines a redirected final component's parent for worktree slots (round 9)", () => {
+    // The main root's FINAL component is a symlink into another tree:
+    // `base/logical/repo` → `base/otherTree/repo`. realpathSync(root) points
+    // at base/otherTree/repo — a DIFFERENT parent. Widening into it would
+    // attribute base/otherTree/repo-issue-4, a directory spawn NEVER created
+    // (spawn writes beside the logical root). The physical widen may only
+    // follow an ALIASED PARENT (like /var → /private/var), never the final
+    // component.
+    const base = mkdtempSync(join(tmpdir(), "fin-"));
+    try {
+      mkdirSync(join(base, "otherTree", "repo"), { recursive: true });
+      mkdirSync(join(base, "otherTree", "repo-issue-4"), { recursive: true });
+      mkdirSync(join(base, "logical"), { recursive: true });
+      symlinkSync(join(base, "otherTree", "repo"), join(base, "logical", "repo"));
+      const mainRoot = join(base, "logical", "repo");
+      // The foreign slot beside the symlink target: spawn never created it.
+      expect(issueFromTerminalCwd(join(base, "otherTree", "repo-issue-4"), mainRoot, "repo")).toBe(null);
+      // A genuinely aliased-PARENT worktree still attributes (round-4 rule):
+      // the logical root's parent aliases base/otherTree…
+      expect(issueFromTerminalCwd(join(base, "otherTree", "repo-x", "..", "repo-issue-4"), mainRoot, "repo")).toBe(null);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

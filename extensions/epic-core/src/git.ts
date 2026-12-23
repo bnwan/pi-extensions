@@ -208,7 +208,12 @@ export function issueFromTerminalCwd(cwd: string, mainRoot: string, repoName: st
   const candidateRoots = [root];
   try {
     const real = realpathSync(root);
-    if (real !== root) {
+    // Widen to the physical root only when the root's PARENT aliases (like
+    // /var → /private/var) — realpathSync(dirname(root)) must equal dirname(real).
+    // A symlinked FINAL component redirects dirname(real) into another tree,
+    // where `<repoName>-issue-<n>` slots are foreign (spawn never created them)
+    // and mining them would attribute false "in flight" state (round 9).
+    if (real !== root && realpathSync(dirname(root)) === dirname(real)) {
       candidateRoots.push(real);
     }
   } catch {
