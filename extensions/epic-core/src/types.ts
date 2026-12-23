@@ -76,4 +76,11 @@ export type CheckRow = {
   worktree: string | null;
   branch: string | null;
   pr: number | null;
+  /**
+   * Terminal labels from `hc get` when present (`epic=`, `issue=` — Decision
+   * 8), so the orchestrator can map a terminal to its epic without the name
+   * regex when the name was customized. Surfaced only on finished rows (check
+   * calls `coreGet` only for those); null otherwise.
+   */
+  labels: Record<string, string> | null;
 };

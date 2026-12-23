@@ -1,14 +1,87 @@
 import { AGENT_PREFIX } from "./constants";
-import { coreFind, coreGet, isCoreEnv, stopTerminal } from "./core";
+import { coreFind, coreGet, coreLs, isCoreEnv, stopTerminal } from "./core";
 import {
   buildIssueBranch,
   buildIssueWorktreePath,
+  issueFromBranch,
   parseGitWorktreeList,
   parseOwnerRepo,
   repoNameFromRoot,
 } from "./git";
-import { findMergedPR } from "./github";
+import { findMergedPR, listOpenPRs } from "./github";
 import { shell, shellOrThrow } from "./shell";
+import type { CheckRow } from "./types";
+
+/**
+ * Live status of in-flight epic work (skill "Monitoring" on core): every
+ * issue with a signal — an `imp-<n>` terminal on the core, a git worktree, or
+ * an open PR — with the agent's state at the time of the call.
+ *
+ * Same three sources and Map merge as epic-next's `runEpicCheck`; the rows
+ * gain the core terminal's `turn` and its address (`terminal`, keyed by the
+ * terminal — never the name, per Decision 7 as amended). Outside a core the
+ * terminal source is simply empty (the `herdrAgentList` soft-fail analog);
+ * `coreLs()` itself stays loud — it throws when hc fails.
+ */
+export async function runEpicCheck(cwd: string): Promise<CheckRow[]> {
+  const terminals = isCoreEnv() ? coreLs() : [];
+  const worktrees = parseGitWorktreeList(
+    shellOrThrow(["git", "worktree", "list", "--porcelain"], cwd),
+  );
+  const openPRs = listOpenPRs(cwd);
+
+  const rows = new Map<number, CheckRow>();
+  const touch = (issue: number): CheckRow => {
+    let row = rows.get(issue);
+    if (!row) {
+      row = {
+        issue,
+        agent: null,
+        status: null,
+        terminal: null,
+        turn: null,
+        worktree: null,
+        branch: null,
+        pr: null,
+        labels: null,
+      };
+      rows.set(issue, row);
+    }
+    return row;
+  };
+
+  for (const terminal of terminals) {
+    const named = terminal.name?.match(/^imp-(\d+)$/);
+    if (named) {
+      const row = touch(Number(named[1]));
+      row.agent = terminal.name;
+      row.status = terminal.status;
+      row.terminal = terminal.address;
+      row.turn = terminal.turn;
+    }
+  }
+  for (const worktree of worktrees) {
+    if (!worktree.branch) {
+      continue;
+    }
+    const issue = issueFromBranch(worktree.branch);
+    if (issue === null) {
+      continue;
+    }
+    const row = touch(issue);
+    row.worktree = worktree.path;
+    row.branch = worktree.branch;
+  }
+  for (const pr of openPRs) {
+    const issue = issueFromBranch(pr.headRefName);
+    if (issue === null) {
+      continue;
+    }
+    touch(issue).pr = pr.number;
+  }
+
+  return [...rows.values()].sort((a, b) => a.issue - b.issue);
+}
 
 export type TeardownOptions = {
   /**
