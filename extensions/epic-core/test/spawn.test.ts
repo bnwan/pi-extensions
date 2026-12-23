@@ -174,6 +174,19 @@ describe("spawnPick — dry_run (Decision 8: print the exact hc calls, mutate no
     );
     expect(mutating).toEqual([]);
   });
+
+  it("still refuses an in-flight issue instead of printing a plan that would be refused", async () => {
+    harness.respond(
+      (cmd) => cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "list",
+      () => harness.ok(`worktree /elsewhere\nHEAD abcdef0\nbranch refs/heads/${BRANCH}\n\n`),
+    );
+    givenSpawnableRepo();
+    const notes: string[] = [];
+    await expect(
+      spawnPick({ issue: ISSUE, cwd: REPO_ROOT, dryRun: true, notify: (m) => notes.push(m) }),
+    ).rejects.toThrow(/it is in flight/);
+    expect(notes).toEqual([]);
+  });
 });
 
 describe("spawnPick — happy path (worktree → hc run → hc send)", () => {
