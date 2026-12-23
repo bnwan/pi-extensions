@@ -25,8 +25,10 @@ function terminalRank(state: "live" | "finished", status: string | null): number
  * first, then the most-advanced turn, then the address (byte comparison —
  * localeCompare drifts across ICU locales, and this order must be stable
  * across the Mac and the VPS like every other cross-machine artifact).
+ * Exported for pipeline.ts — the picks report's in-flight reasons must name
+ * the SAME terminal epic_check reports (check parity, round 6).
  */
-function bySignificance(
+export function bySignificance(
   a: { state: "live" | "finished"; status: string | null; turn: number | null; address: string },
   b: { state: "live" | "finished"; status: string | null; turn: number | null; address: string },
 ): number {

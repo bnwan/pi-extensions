@@ -1,9 +1,13 @@
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
   buildIssueBranch,
   buildIssueWorktreePath,
   issueFromBranch,
+  cwdIsWorktree,
   issueFromTerminalCwd,
   mainRepoRootFromCommonDir,
   issueFromWorktreePath,
@@ -144,6 +148,36 @@ describe("issueFromTerminalCwd", () => {
 
   it("returns null for a cwd that is not an issue worktree path at all", () => {
     expect(issueFromTerminalCwd("/tmp/somewhere-else", MAIN_ROOT, "markky")).toBe(null);
+  });
+});
+
+describe("issueFromTerminalCwd — extraction", () => {
+  it("extracts from the basename so a parent dir named issue-<n> cannot hijack (round 6)", () => {
+    // Main root lives INSIDE a directory named issue-12: the worktree sibling
+    // of the main root is still attributable; the parent's "-12" must not win.
+    const mainRoot = "/Users/x/issue-12/markky";
+    expect(issueFromTerminalCwd("/Users/x/issue-12/markky-issue-4", mainRoot, "markky")).toBe(4);
+  });
+});
+
+describe("cwdIsWorktree — realpath aliasing", () => {
+  it("matches a physical-vs-logical aliased worktree path when realpath resolves it", () => {
+    const base = mkdtempSync(join(tmpdir(), "cwt-"));
+    try {
+      mkdirSync(join(base, "wt/sub"), { recursive: true });
+      // Many systems alias the tmpdir (macOS /var → /private/var). Attribute
+      // a PHYSICAL cwd against the LOGICAL expected path and vice versa.
+      const physical = realpathSync(base);
+      if (physical !== base) {
+        expect(cwdIsWorktree(join(physical, "wt", "sub"), join(base, "wt"))).toBe(true);
+        expect(cwdIsWorktree(join(base, "wt", "sub"), join(physical, "wt"))).toBe(true);
+      } else {
+        // Not aliased on this platform — the exact/subdir forms still match.
+        expect(cwdIsWorktree(join(base, "wt", "sub"), join(base, "wt"))).toBe(true);
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 

@@ -29,6 +29,7 @@ import {
   patchIssueComment,
   timelineCrossRefs,
 } from "./github";
+import { bySignificance } from "./check";
 import { coreLs, isCoreEnv, terminalOutcome, type CoreTerminal } from "./core";
 import { statusBracket } from "./format";
 import { extractAncestry, extractBlockedBy, extractFilePaths } from "./issueBody";
@@ -133,7 +134,14 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
       inFlightMap.set(issue, `worktree ${worktree.branch}`);
     }
   }
-  for (const terminal of coreTerminals) {
+  // Check parity (round 6): attribute by the most-significant terminal, in
+  // the same order runEpicCheck reports (working > blocked > live-other >
+  // finished, then turn desc, then address asc) — the picks report must not
+  // read a crashed agent while a live one works just because hc listed it
+  // first. First-seen-in-this-order keeps the epic-next first-match rule
+  // within the repo.
+  const orderedTerminals = [...coreTerminals].sort((a, b) => bySignificance(a, b));
+  for (const terminal of orderedTerminals) {
     // Repo-scoped attribution (round 2 MAJOR): `hc ls --all` spans machines
     // AND projects. A terminal only marks an issue in-flight when its cwd
     // points at THIS repo's issue worktree — a foreign repo's imp-<n> (or

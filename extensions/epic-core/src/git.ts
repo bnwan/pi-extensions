@@ -148,7 +148,14 @@ export function cwdIsWorktree(cwd: string, worktree: string): boolean {
     return true;
   }
   try {
-    return realpathSync(trimmed) === realpathSync(expected);
+    // Aliasing AND a subdirectory can combine (macOS: a physical cwd under a
+    // logical worktree) — the same dir-or-subdir rule applies to the real
+    // paths.
+    const physicalCwd = realpathSync(trimmed);
+    const physicalWorktree = realpathSync(expected);
+    if (physicalCwd === physicalWorktree || physicalCwd.startsWith(`${physicalWorktree}/`)) {
+      return true;
+    }
   } catch {
     // One side does not exist (or realpath failed) — the string comparisons
     // above are the verdict.
@@ -186,7 +193,12 @@ export function issueFromTerminalCwd(cwd: string, mainRoot: string, repoName: st
   if (cwd === "" || cwd.replace(/\/+$/, "") === root) {
     return null;
   }
-  const issue = issueFromWorktreePath(cwd.replace(/\/+$/, ""));
+  // Extract from the basename first (round 6): a parent directory whose name
+  // contains `issue-<n>` must not hijack the extraction. A subdirectory of
+  // the worktree has a non-path basename ("src"); the fallback keeps it
+  // attributable while the path comparison still rejects foreign layouts.
+  const trimmed = cwd.replace(/\/+$/, "");
+  const issue = issueFromWorktreePath(basename(trimmed)) ?? issueFromWorktreePath(trimmed);
   if (issue === null) {
     return null;
   }

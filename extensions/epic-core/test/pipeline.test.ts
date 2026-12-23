@@ -242,6 +242,39 @@ describe("runEpicPipeline — core state inputs", () => {
     ]);
   });
 
+  it("attributes in-flight issues to the most-SIGNIFICANT terminal, regardless of ls order (check parity)", () => {
+    // Round 6: epic_check reports the live respawn ([working]); the picks
+    // report must not read the crashed one while a live one works — the same
+    // bySignificance order as runEpicCheck decides the reason.
+    process.env.HC_SCOPE = "test-core";
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "--version", () => harness.ok("hc 0.1.23"));
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      // ls order: the CRASHED imp-4 first, the live respawn second.
+      harness.ok(
+        JSON.stringify({
+          hidden_finished: 0,
+          machines: [],
+          terminals: [
+            { address: "t4", name: "imp-4", cwd: "/repo-issue-4", state: "finished", exit_code: 1, turn: 2 },
+            { address: "vps/t6", name: "imp-4", cwd: "/repo-issue-4", state: "live", status: "working", turn: 0 },
+          ],
+        }),
+      ),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
+      harness.ok(JSON.stringify({ address: "t4", name: "imp-4", state: "finished", turn: 2, exit_code: 1 })),
+    );
+    givenEpicRepo();
+    givenComments("");
+
+    const result = runEpicPipeline({ epic: 1, cwd: REPO_ROOT, dryRun: true });
+
+    expect(result.picks.inFlight).toEqual([
+      { number: 2, reason: "open PR #12 (repo/issue-2)" },
+      { number: 4, reason: "core agent imp-4 (working)" },
+    ]);
+  });
+
   it("says what a finished agent's outcome is in the in-flight reason (round 3: never read as idle)", () => {
     // Round 3 minor: `core agent imp-4 (unknown)` hid a crashed agent behind
     // an uninformative status — the report the orchestrator acts on must
