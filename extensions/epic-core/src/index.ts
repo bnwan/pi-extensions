@@ -60,12 +60,23 @@ export function formatCheckRow(row: CheckRow): string {
   const extras = row.terminals.slice(1);
   if (extras.length > 0) {
     // Round 2: extras carry their turn — a live extra at turn 5 must not read
-    // as an agent that never advanced.
+    // as an agent that never advanced. Round 3: a finished extra's labels
+    // print beside it (they are fetched anyway, never discarded).
     const bracket = (terminal: (typeof extras)[number]): string =>
       terminal.state === "live" && (terminal.status === "working" || terminal.status === "blocked") && terminal.turn !== null
         ? `${terminal.status} turn ${terminal.turn}`
         : statusBracket(terminal.status);
-    parts.push(`also ${extras.map((terminal) => `${terminal.address} [${bracket(terminal)}]`).join(", ")}`);
+    parts.push(
+      `also ${extras
+        .map((terminal) => {
+          const labels =
+            terminal.labels !== null && Object.keys(terminal.labels).length > 0
+              ? ` ${Object.entries(terminal.labels).map(([k, v]) => `${k}=${v}`).join(" ")}`
+              : "";
+          return `${terminal.address} [${bracket(terminal)}]${labels}`;
+        })
+        .join(", ")}`,
+    );
   }
   if (row.worktree) {
     parts.push(`worktree ${row.branch ?? row.worktree}`);

@@ -4,6 +4,8 @@ import {
   buildIssueBranch,
   buildIssueWorktreePath,
   issueFromBranch,
+  issueFromTerminalCwd,
+  mainRepoRootFromCommonDir,
   issueFromWorktreePath,
   parseGitWorktreeList,
   parseOwnerRepo,
@@ -100,5 +102,59 @@ describe("parseGitWorktreeList", () => {
     expect(parseGitWorktreeList(output)).toEqual([
       { path: "/repo-bare", head: "deadbeef12345678", branch: null, bare: true, detached: false },
     ]);
+  });
+});
+
+// issueFromTerminalCwd (round 3): the repo-scoped terminal→issue gate. The
+// orchestrator may sit in the MAIN repo or in an issue worktree of it — the
+// main repo's name derives from the git common dir either way.
+describe("issueFromTerminalCwd", () => {
+  const MAIN_ROOT = "/Users/ben/projects/markky";
+
+  it("attributes a terminal when its cwd IS the issue worktree of the main repo", () => {
+    expect(issueFromTerminalCwd("/Users/ben/projects/markky-issue-866", MAIN_ROOT, "markky")).toBe(866);
+  });
+
+  it("attributes a terminal cd-ed into a subdirectory of the worktree", () => {
+    expect(issueFromTerminalCwd("/Users/ben/projects/markky-issue-866/src", MAIN_ROOT, "markky")).toBe(866);
+  });
+
+  it("tolerates a trailing slash on the reported cwd", () => {
+    expect(issueFromTerminalCwd("/Users/ben/projects/markky-issue-866/", MAIN_ROOT, "markky")).toBe(866);
+  });
+
+  it("never attributes a worktree in a different parent directory (sibling repo, same name)", () => {
+    expect(issueFromTerminalCwd("/other/markky-issue-866", MAIN_ROOT, "markky")).toBe(null);
+  });
+
+  it("rejects path-prefix collisions with a different issue number", () => {
+    // ...-8667 is a DIFFERENT issue number than -866; the -866 worktree must
+    // not absorb it (issueFromWorktreePath extracts the full number).
+    expect(issueFromTerminalCwd("/Users/ben/projects/markky-issue-8667", MAIN_ROOT, "markky")).toBe(8667);
+  });
+
+  it("rejects the implement-issue suffix-worktree convention (tracked via worktree/branch signals instead)", () => {
+    expect(issueFromTerminalCwd("/Users/ben/projects/markky-issue-866-fix", MAIN_ROOT, "markky")).toBe(null);
+  });
+
+  it("never attributes the main repo root or an unreportable cwd", () => {
+    expect(issueFromTerminalCwd(MAIN_ROOT, MAIN_ROOT, "markky")).toBe(null);
+    expect(issueFromTerminalCwd("", MAIN_ROOT, "markky")).toBe(null);
+  });
+
+  it("returns null for a cwd that is not an issue worktree path at all", () => {
+    expect(issueFromTerminalCwd("/tmp/somewhere-else", MAIN_ROOT, "markky")).toBe(null);
+  });
+});
+
+describe("mainRepoRootFromCommonDir", () => {
+  it("derives the main root from a linked worktree's common git dir", () => {
+    expect(mainRepoRootFromCommonDir("/Users/ben/projects/markky/.git", "/Users/ben/projects/markky-issue-866")).toBe(
+      "/Users/ben/projects/markky",
+    );
+  });
+
+  it("resolves a relative common dir against the cwd (a plain repo in its root)", () => {
+    expect(mainRepoRootFromCommonDir(".git", "/Users/ben/projects/markky")).toBe("/Users/ben/projects/markky");
   });
 });

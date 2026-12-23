@@ -1,4 +1,5 @@
-import { basename, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 
 export type GitWorktree = {
   path: string;
@@ -113,6 +114,20 @@ export function repoNameFromRoot(repoRoot: string): string {
 }
 
 /**
+ * The MAIN repo's root from `git rev-parse --git-common-dir`. A shared core
+ * serves every worktree, so an orchestrator sitting in an issue worktree
+ * still resolves its repo's sibling `<repo>-issue-<n>` layout — which is
+ * keyed off the main root, not the worktree it happens to be in.
+ * For a normal repo `git-common-dir` resolves to `<root>/.git`; for a linked
+ * worktree it resolves to `<mainRoot>/.git`; a bare repo's common dir IS the
+ * repo directory, returned as-is (no orchestrators run there).
+ */
+export function mainRepoRootFromCommonDir(commonDir: string, cwd: string): string {
+  const resolved = resolve(cwd, commonDir);
+  return basename(resolved) === ".git" ? dirname(resolved) : resolved;
+}
+
+/**
  * Which of THIS repo's issues (if any) a core terminal at `cwd` belongs to.
  * `hc ls --all` spans every machine AND every project, so a terminal is only
  * attributed to an issue when its cwd IS this repo's issue worktree — the
@@ -121,13 +136,31 @@ export function repoNameFromRoot(repoRoot: string): string {
  * terminal, or one whose cwd is unreportable, is never attributed (fail
  * closed — a false "in flight" silently suppresses a pick).
  */
-export function issueFromTerminalCwd(cwd: string, repoRoot: string, repoName: string): number | null {
-  if (cwd === "" || cwd === repoRoot) {
+export function issueFromTerminalCwd(cwd: string, mainRoot: string, repoName: string): number | null {
+  const trimmed = cwd.replace(/\/+$/, "");
+  const root = mainRoot.replace(/\/+$/, "");
+  if (trimmed === "" || trimmed === root) {
     return null;
   }
-  const issue = issueFromWorktreePath(cwd);
+  const issue = issueFromWorktreePath(trimmed);
   if (issue === null) {
     return null;
   }
-  return cwd === buildIssueWorktreePath(repoRoot, repoName, issue) ? issue : null;
+  // The worktree spawn creates is a SIBLING of the MAIN repo root — resolved
+  // so it compares equal to the paths `git worktree list` and hc report.
+  const expected = buildIssueWorktreePath(root, repoName, issue);
+  if (trimmed === expected || trimmed.startsWith(`${expected}/`)) {
+    return issue;
+  }
+  // Tolerate physical-vs-logical path differences (macOS /private/tmp vs
+  // /tmp): when both exist, compare their real paths.
+  try {
+    if (realpathSync(trimmed) === realpathSync(expected)) {
+      return issue;
+    }
+  } catch {
+    // One side does not exist (or realpath failed) — the string comparison
+    // above is the verdict.
+  }
+  return null;
 }

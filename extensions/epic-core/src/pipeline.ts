@@ -15,6 +15,7 @@ import { DEFAULT_CAP } from "./constants";
 import {
   issueFromBranch,
   issueFromTerminalCwd,
+  mainRepoRootFromCommonDir,
   parseGitWorktreeList,
   parseOwnerRepo,
   repoNameFromRoot,
@@ -28,11 +29,11 @@ import {
   patchIssueComment,
   timelineCrossRefs,
 } from "./github";
-import { coreLs, isCoreEnv, type CoreTerminal } from "./core";
+import { coreLs, isCoreEnv, terminalOutcome, type CoreTerminal } from "./core";
 import { extractAncestry, extractBlockedBy, extractFilePaths } from "./issueBody";
 import { computeNextPicks, filesOverlap } from "./picks";
 import { shellOrThrow } from "./shell";
-import type { CandidateInput, InFlightIssue, PicksResult } from "./types";
+import type { CandidateInput, PicksResult } from "./types";
 
 export type PipelineOptions = {
   epic: number;
@@ -80,7 +81,13 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
 
   // ── Repo context ─────────────────────────────────────────────────────────
   const repoRoot = shellOrThrow(["git", "rev-parse", "--show-toplevel"], options.cwd);
-  const repoName = repoNameFromRoot(repoRoot);
+  // The terminal-attribution gate keys off the MAIN repo's worktree layout
+  // (a shared core serves every worktree) — same as runEpicCheck.
+  const mainRoot = mainRepoRootFromCommonDir(
+    shellOrThrow(["git", "rev-parse", "--git-common-dir"], options.cwd),
+    options.cwd,
+  );
+  const repoName = repoNameFromRoot(mainRoot);
   const remoteUrl = shellOrThrow(["git", "config", "--get", "remote.origin.url"], options.cwd);
   const ownerRepo = parseOwnerRepo(remoteUrl);
   if (!ownerRepo) {
@@ -130,25 +137,30 @@ export function runEpicPipeline(options: PipelineOptions): PipelineResult {
     }
   }
   for (const terminal of coreTerminals) {
-    // Repo-scoped attribution: `hc ls --all` spans machines AND projects. A
-    // terminal only marks an issue in-flight when BOTH its name and its cwd
-    // point at THIS repo's issue worktree — a foreign repo's imp-<n> (or its
-    // worktree layout) must never silently suppress this epic's pick. This
-    // covers imp-named terminals and the cwd fallback alike; epic-next's own
-    // name-regex + worktree-path fallback semantics are unchanged within the
-    // repo, which is the scope herdr's agent list had.
-    const issue = issueFromTerminalCwd(terminal.cwd, repoRoot, repoName);
-    const namedIssue = terminal.name?.match(/^imp-(\d+)$/);
+    // Repo-scoped attribution (round 2 MAJOR): `hc ls --all` spans machines
+    // AND projects. A terminal only marks an issue in-flight when its cwd
+    // points at THIS repo's issue worktree — a foreign repo's imp-<n> (or
+    // its worktree layout) must never silently suppress this epic's pick.
+    // Within the repo this keeps epic-next's semantics: the imp-<n> name
+    // regex (Decision 3) and the worktree-path fallback (a crashed/re-named
+    // agent still in the issue worktree).
+    const issue = issueFromTerminalCwd(terminal.cwd, mainRoot, repoName);
     if (issue === null) {
       continue;
     }
+    const namedIssue = terminal.name?.match(/^imp-(\d+)$/);
     if (namedIssue !== undefined && namedIssue !== null && Number(namedIssue[1]) !== issue) {
       continue; // name and cwd disagree — cannot attribute to this repo
     }
     if (!inFlightMap.has(issue)) {
+      // surface the resolved state in the reason (Decision 8: a crashed agent
+      // must be distinguishable from a live one in the report the orchestrator
+      // acts on, not only in epic_check's row) — one get per finished terminal.
+      const outcome = terminalOutcome(terminal);
       inFlightMap.set(
         issue,
-        `core agent ${terminal.name ?? terminal.address} (${terminal.status ?? "unknown"})`,
+        `core agent ${terminal.name ?? terminal.address} (${outcome.status
+          ?.replace(/^finished\(exit (.*)\)$/, "finished exit $1") ?? "unknown"})`,
       );
     }
   }

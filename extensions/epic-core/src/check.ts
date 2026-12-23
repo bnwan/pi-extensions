@@ -1,10 +1,11 @@
 import { AGENT_PREFIX } from "./constants";
-import { coreFind, coreGet, coreLs, isCoreEnv, stopTerminal, type CoreTerminal } from "./core";
+import { coreFind, coreGet, coreLs, isCoreEnv, stopTerminal, terminalOutcome, type CoreTerminal } from "./core";
 import {
   buildIssueBranch,
   buildIssueWorktreePath,
   issueFromBranch,
   issueFromTerminalCwd,
+  mainRepoRootFromCommonDir,
   parseGitWorktreeList,
   parseOwnerRepo,
   repoNameFromRoot,
@@ -12,6 +13,28 @@ import {
 import { findMergedPR, listOpenPRs } from "./github";
 import { shell, shellOrThrow } from "./shell";
 import type { CheckRow } from "./types";
+
+/** Row-owner significance (working > blocked > live-other > finished). */
+function terminalRank(state: "live" | "finished", status: string | null): number {
+  return state === "finished" ? 0 : status === "working" ? 3 : status === "blocked" ? 2 : 1;
+}
+
+/**
+ * Deterministic terminal order, independent of `hc`'s ls order: significance
+ * first, then the most-advanced turn, then the address (byte comparison —
+ * localeCompare drifts across ICU locales, and this order must be stable
+ * across the Mac and the VPS like every other cross-machine artifact).
+ */
+function bySignificance(
+  a: { state: "live" | "finished"; status: string | null; turn: number | null; address: string },
+  b: { state: "live" | "finished"; status: string | null; turn: number | null; address: string },
+): number {
+  return (
+    terminalRank(b.state, b.status) - terminalRank(a.state, a.status) ||
+    (b.turn ?? -1) - (a.turn ?? -1) ||
+    (a.address < b.address ? -1 : a.address > b.address ? 1 : 0)
+  );
+}
 
 /**
  * Live status of in-flight epic work (skill "Monitoring" on core): every
@@ -58,11 +81,18 @@ export function runEpicCheck(
     shellOrThrow(["git", "worktree", "list", "--porcelain"], cwd),
   );
   const openPRs = listOpenPRs(cwd);
-  const repoRoot = shellOrThrow(["git", "rev-parse", "--show-toplevel"], cwd);
-  const repoName = repoNameFromRoot(repoRoot);
+  // The terminal-attribution gate keys off the MAIN repo's worktree layout:
+  // a shared core serves every worktree, so an orchestrator sitting in an
+  // issue worktree resolves the same sibling `<repo>-issue-<n>` paths.
+  const mainRoot = mainRepoRootFromCommonDir(
+    shellOrThrow(["git", "rev-parse", "--git-common-dir"], cwd),
+    cwd,
+  );
+  const repoName = repoNameFromRoot(mainRoot);
 
   const rows = new Map<number, CheckRow>();
   const matchedLabels = new Map<string, Record<string, string>>();
+  const ownerAgentNames = new Map<string, string>();
   const touch = (issue: number): CheckRow => {
     let row = rows.get(issue);
     if (!row) {
@@ -84,56 +114,42 @@ export function runEpicCheck(
   };
 
   for (const terminal of terminals) {
-    const named = terminal.name?.match(/^imp-(\d+)$/);
-    if (!named) {
+    // Repo-scoped attribution (round 2 MAJOR): `hc ls --all` spans machines
+    // AND projects. A terminal belongs to this repo when its cwd IS (or is
+    // under) this repo's issue worktree — keyed off the main root. The
+    // `imp-<n>` name regex (Decision 3) still gates attribution when the
+    // name is an epic-spawn agent's; a customized-name terminal in the
+    // issue worktree is attributed by cwd (Decision 8's customized-name
+    // case) so the orchestrator always gets an address to `hc read`.
+    const issue = issueFromTerminalCwd(terminal.cwd, mainRoot, repoName);
+    if (issue === null) {
       continue;
     }
-    const issue = Number(named[1]);
-    // Repo-scoped attribution: `hc ls --all` spans machines AND projects —
-    // a foreign repo's imp-<n> (or an unreportable cwd) is noise here.
-    if (issueFromTerminalCwd(terminal.cwd, repoRoot, repoName) !== issue) {
-      continue;
+    const named = terminal.name?.match(/^imp-(\d+)$/);
+    if (named && Number(named[1]) !== issue) {
+      continue; // name and cwd disagree — cannot be attributed to this repo
     }
     const row = touch(issue);
     // Resolve this terminal's own state first; extras only ever APPEND.
-    // `hc ls --all` does not carry an authoritative exit outcome (epic #1
-    // amendment) — trust the per-terminal `hc get` when it succeeds (the
-    // N+1 cost is accepted at ≤ cap + a handful of terminals); the ls-recorded
-    // code is only a fallback when the get itself fails. The status
-    // distinguishes finished explicitly so a crashed agent is never read as
-    // idle (Decision 8).
-    let resolved =
-      terminal.state === "finished"
-        ? `finished(exit ${terminal.exit_code ?? "?"})`
-        : terminal.status;
-    let labels: Record<string, string> | null = null;
-    if (terminal.state === "finished") {
-      try {
-        const detail = coreGet(terminal.address);
-        if (detail !== null) {
-          // The get record is authoritative when it has the exit code; a get
-          // that succeeded without one is an honest "?" (never the
-          // uncorroborated ls code).
-          resolved =
-            detail.exit_code !== null
-              ? `finished(exit ${detail.exit_code})`
-              : "finished(exit ?)";
-          labels = detail.labels;
-        }
-      } catch {
-        // One malformed get record degrades to the ls fallback (above) — a
-        // single bad record must not abort the whole check.
-      }
-      if (labels !== null) {
-        matchedLabels.set(terminal.address, labels);
-      }
-    }
+    // `hc ls --all` is not authoritative about exit outcomes (epic #1
+    // amendment; captured ls records may repeat an exit_code) — the
+    // per-terminal `hc get` (only for finished terminals; the N+1 cost is
+    // accepted at ≤ cap + a handful) wins, the ls-recorded code is only a
+    // fallback when the get itself fails, and a get that succeeds without
+    // an exit code is an honest `?`. The status distinguishes finished
+    // explicitly so a crashed agent is never read as idle (Decision 8).
+    const outcome = terminalOutcome(terminal);
     row.terminals.push({
       address: terminal.address,
       state: terminal.state,
-      status: resolved,
+      status: outcome.status,
       turn: terminal.turn,
+      labels: outcome.labels,
     });
+    if (outcome.labels !== null) {
+      matchedLabels.set(terminal.address, outcome.labels);
+    }
+    ownerAgentNames.set(terminal.address, terminal.name ?? terminal.address);
   }
 
   // One row owner per issue: the most-significant terminal (working >
@@ -141,27 +157,18 @@ export function runEpicCheck(
   // deterministic regardless of `hc`'s ls order. `terminals` is sorted the
   // same way, owner first — the owner's resolved status/labels surface on the
   // row, extras never overwrite them and never leak their labels onto it.
-  const rank = (state: "live" | "finished", status: string | null): number =>
-    state === "finished" ? 0 : status === "working" ? 3 : status === "blocked" ? 2 : 1;
-  const bySignificance = (
-    a: { state: "live" | "finished"; status: string | null; turn: number | null; address: string },
-    b: { state: "live" | "finished"; status: string | null; turn: number | null; address: string },
-  ): number =>
-    rank(b.state, b.status) - rank(a.state, a.status) ||
-    (b.turn ?? -1) - (a.turn ?? -1) ||
-    a.address.localeCompare(b.address);
   for (const row of rows.values()) {
     if (row.terminals.length === 0) {
       continue;
     }
     row.terminals.sort(bySignificance);
     const owner = row.terminals[0];
-    row.agent = `imp-${row.issue}`;
+    row.agent = ownerAgentNames.get(owner.address) ?? owner.address;
     row.terminal = owner.address;
     row.turn = owner.turn;
     row.status = owner.status;
     // Labels surface from the owning terminal's get only (Decision 8); other
-    // terminals' labels cannot leak onto the row.
+    // terminals' labels stay on their own extra rows.
     if (owner.state === "finished") {
       row.labels = matchedLabels.get(owner.address) ?? null;
     }

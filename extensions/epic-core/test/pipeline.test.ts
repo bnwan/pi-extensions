@@ -210,6 +210,37 @@ describe("runEpicPipeline — core state inputs", () => {
     expect(harness.calls.some((c) => c.cmd[0] === "hc")).toBe(false);
   });
 
+  it("says what a finished agent's outcome is in the in-flight reason (round 3: never read as idle)", () => {
+    // Round 3 minor: `core agent imp-4 (unknown)` hid a crashed agent behind
+    // an uninformative status — the report the orchestrator acts on must
+    // carry the exit outcome, same as the check row does.
+    process.env.HC_SCOPE = "test-core";
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "--version", () => harness.ok("hc 0.1.23"));
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(
+        JSON.stringify({
+          hidden_finished: 0,
+          machines: [],
+          terminals: [
+            { address: "t7", name: "imp-4", cwd: "/repo-issue-4", state: "finished", exit_code: 1, turn: 2 },
+          ],
+        }),
+      ),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
+      harness.ok(JSON.stringify({ address: "t7", name: "imp-4", state: "finished", turn: 2, exit_code: 1 })),
+    );
+    givenEpicRepo();
+    givenComments("");
+
+    const result = runEpicPipeline({ epic: 1, cwd: REPO_ROOT, dryRun: true });
+
+    expect(result.picks.inFlight).toEqual([
+      { number: 2, reason: "open PR #12 (repo/issue-2)" },
+      { number: 4, reason: "core agent imp-4 (finished exit 1)" },
+    ]);
+  });
+
   it("never lets another repo's imp-<n> terminal mark this epic's issue in-flight (repo-scoped attribution)", () => {
     // Round 2 MAJOR: `hc ls --all` spans machines AND projects. A sibling
     // repo's imp-4 (cwd /other/repo-issue-4) must not suppress OUR #4 pick;

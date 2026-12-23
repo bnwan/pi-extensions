@@ -77,6 +77,8 @@ export type CheckTerminalRow = {
   status: string | null;
   /** The terminal's turn at `hc ls` time (extras lose nothing in the report). */
   turn: number | null;
+  /** Terminal labels (`hc get`) when hc reports them; null otherwise. */
+  labels: Record<string, string> | null;
 };
 
 export type CheckRow = {
@@ -97,10 +99,10 @@ export type CheckRow = {
    */
   labels: Record<string, string> | null;
   /**
-   * Every `imp-<n>` terminal for the issue across machines (Decision 7:
-   * names are per-machine), in `hc ls --all` order — terminals[0] is the row
-   * owner whose fields the row carries; the rest are listed for visibility
-   * (their exit outcomes surface here without overwriting the owner).
+   * Every attributed terminal for the issue, ordered owner-first by
+   * significance (working > blocked > live-other > finished, then turn desc,
+   * then address asc): terminals[0] is the row owner — the rest surface
+   * their own resolved state (and labels) without overwriting the owner.
    */
   terminals: CheckTerminalRow[];
 };

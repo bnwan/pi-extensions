@@ -143,7 +143,7 @@ describe("runEpicCheck", () => {
         branch: "repo/issue-5",
         pr: 15,
         labels: null,
-        terminals: [{ address: "vps/t7", state: "live", status: "working", turn: 0 }],
+        terminals: [{ address: "vps/t7", state: "live", status: "working", turn: 0, labels: null }],
       },
     ]);
   });
@@ -171,7 +171,7 @@ describe("runEpicCheck", () => {
         branch: null,
         pr: null,
         labels: { "herdr.seen": "1" },
-        terminals: [{ address: "vps/t4", state: "finished", status: "finished(exit 0)", turn: 1 }],
+        terminals: [{ address: "vps/t4", state: "finished", status: "finished(exit 0)", turn: 1, labels: { "herdr.seen": "1" } }],
       },
     ]);
     expect(harness.calls.some((c) => c.cmd.join(" ") === "hc get vps/t4 --json")).toBe(true);
@@ -210,7 +210,7 @@ describe("runEpicCheck", () => {
         branch: null,
         pr: null,
         labels: { epic: "1", issue: "4" },
-        terminals: [{ address: "t3", state: "finished", status: "finished(exit 1)", turn: 2 }],
+        terminals: [{ address: "t3", state: "finished", status: "finished(exit 1)", turn: 2, labels: { epic: "1", issue: "4" } }],
       },
     ]);
   });
@@ -235,7 +235,7 @@ describe("runEpicCheck", () => {
         branch: null,
         pr: null,
         labels: null,
-        terminals: [{ address: "t3", state: "finished", status: "finished(exit ?)", turn: null }],
+        terminals: [{ address: "t3", state: "finished", status: "finished(exit ?)", turn: null, labels: null }],
       },
     ]);
   });
@@ -311,9 +311,9 @@ describe("runEpicCheck", () => {
       pr: null,
       labels: null,
       terminals: [
-        { address: "vps/t9", state: "live", status: "working", turn: 3 },
-        { address: "vps/t1", state: "live", status: "idle", turn: 5 },
-        { address: "t5", state: "finished", status: "finished(exit 0)", turn: 0 },
+        { address: "vps/t9", state: "live", status: "working", turn: 3, labels: null },
+        { address: "vps/t1", state: "live", status: "idle", turn: 5, labels: null },
+        { address: "t5", state: "finished", status: "finished(exit 0)", turn: 0, labels: { "herdr.seen": "1" } },
       ],
     });
     expect(rows.find((r) => r.issue === 2)).toMatchObject({ status: "done", terminal: "t2" });
@@ -370,7 +370,7 @@ describe("runEpicCheck", () => {
       status: "working",
       terminal: "t1",
       turn: 4,
-      terminals: [{ address: "t1", state: "live", status: "working", turn: 4 }],
+      terminals: [{ address: "t1", state: "live", status: "working", turn: 4, labels: null }],
     });
   });
 
@@ -408,11 +408,61 @@ describe("runEpicCheck", () => {
         pr: null,
         labels: null,
         terminals: [
-          { address: "vps/t6", state: "live", status: "working", turn: 0 },
-          { address: "t4", state: "finished", status: "finished(exit 1)", turn: 2 },
+          { address: "vps/t6", state: "live", status: "working", turn: 0, labels: null },
+          { address: "t4", state: "finished", status: "finished(exit 1)", turn: 2, labels: { epic: "1", issue: "3" } },
         ],
       },
     ]);
+  });
+
+  it("prefers the get's exit code when ls and get disagree (the get is authoritative)", async () => {
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(lsOutput([{ address: "t3", name: "imp-5", cwd: "/repo-issue-5", state: "finished", exit_code: 1 }])),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
+      harness.ok(JSON.stringify({ address: "t3", name: "imp-5", state: "finished", turn: 0, exit_code: 0 })),
+    );
+    givenEmptyRepoSignals();
+
+    const rows = runEpicCheck(REPO_ROOT);
+
+    expect(rows[0]).toMatchObject({ status: "finished(exit 0)" });
+  });
+
+  it("calls hc get only for finished terminals (live rows never trigger the N+1 fetch)", async () => {
+    // Round 3 (test fidelity): a regression fetching every terminal would
+    // blow the amendment's accepted N+1 budget.
+    const parsed = JSON.parse(fixture("ls-working.json")) as { terminals: Record<string, unknown>[] };
+    parsed.terminals = parsed.terminals.map((t) =>
+      t.name === "imp-1" ? { ...t, name: "imp-5", cwd: "/repo-issue-5" } : t,
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(JSON.stringify(parsed)),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
+      harness.ok(JSON.stringify({ address: "vps/t4", name: "pi", state: "finished", exit_code: 0 })),
+    );
+    givenEmptyRepoSignals();
+
+    runEpicCheck(REPO_ROOT);
+
+    // Only a finished imp-* terminal may be fetched; none is here, so the
+    // suite must observe zero gets.
+    expect(harness.calls.filter((c) => c.cmd[0] === "hc" && c.cmd[1] === "get")).toHaveLength(0);
+  });
+
+  it("reports finished(exit ?) when the get succeeds without an exit code — never the uncorroborated ls code", async () => {
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(lsOutput([{ address: "t3", name: "imp-5", cwd: "/repo-issue-5", state: "finished", exit_code: 1 }])),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
+      harness.ok(JSON.stringify({ address: "t3", name: "imp-5", state: "finished", turn: 0 })),
+    );
+    givenEmptyRepoSignals();
+
+    const rows = runEpicCheck(REPO_ROOT);
+
+    expect(rows[0]).toMatchObject({ status: "finished(exit ?)" });
   });
 
   it("falls back to the ls-recorded exit code when the get record is malformed", async () => {
@@ -461,7 +511,7 @@ describe("runEpicCheck", () => {
       branch: null,
       pr: null,
       labels: null,
-      terminals: [{ address: "vps/t8", state: "live", status: "blocked", turn: 0 }],
+      terminals: [{ address: "vps/t8", state: "live", status: "blocked", turn: 0, labels: null }],
     });
 
   });
@@ -549,7 +599,7 @@ describe("formatCheckRow", () => {
         branch: "r/issue-4",
         pr: null,
         labels: null,
-        terminals: [{ address: "vps/t7", state: "live", status: "working", turn: 0 }],
+        terminals: [{ address: "vps/t7", state: "live", status: "working", turn: 0, labels: null }],
       }),
     ).toBe("#4: agent imp-4 [working turn 3] (terminal vps/t7) worktree r/issue-4");
   });
@@ -566,7 +616,7 @@ describe("formatCheckRow", () => {
         branch: null,
         pr: 21,
         labels: null,
-        terminals: [{ address: "t3", state: "live", status: "blocked", turn: 1 }],
+        terminals: [{ address: "t3", state: "live", status: "blocked", turn: 1, labels: null }],
       }),
     ).toBe("#9: agent imp-9 [blocked turn 1] (terminal t3) open PR #21");
   });
@@ -588,7 +638,7 @@ describe("formatCheckRow", () => {
         terminal: "t9",
         turn: 1,
         ...base,
-        terminals: [{ address: "t9", state: "live", status: "done", turn: 1 }],
+        terminals: [{ address: "t9", state: "live", status: "done", turn: 1, labels: null }],
       }),
     ).toBe("#1: agent imp-1 [done] (terminal t9)");
     expect(
@@ -599,7 +649,7 @@ describe("formatCheckRow", () => {
         terminal: "t5",
         turn: 2,
         ...base,
-        terminals: [{ address: "t5", state: "finished", status: "finished(exit 1)", turn: 2 }],
+        terminals: [{ address: "t5", state: "finished", status: "finished(exit 1)", turn: 2, labels: null }],
       }),
     ).toBe("#2: agent imp-2 [finished exit 1] (terminal t5)");
     expect(
@@ -610,7 +660,7 @@ describe("formatCheckRow", () => {
         terminal: "t5",
         turn: null,
         ...base,
-        terminals: [{ address: "t5", state: "live", status: null, turn: null }],
+        terminals: [{ address: "t5", state: "live", status: null, turn: null, labels: null }],
       }),
     ).toBe("#3: agent imp-3 [unknown] (terminal t5)");
   });
@@ -627,7 +677,7 @@ describe("formatCheckRow", () => {
         branch: null,
         pr: 16,
         labels: { epic: "1", issue: "4" },
-        terminals: [{ address: "vps/t4", state: "finished", status: "finished(exit 0)", turn: 1 }],
+        terminals: [{ address: "vps/t4", state: "finished", status: "finished(exit 0)", turn: 1, labels: { epic: "1", issue: "4" } }],
       }),
     ).toBe("#4: agent imp-4 [finished exit 0] (terminal vps/t4) labels epic=1 issue=4 open PR #16");
   });
@@ -662,9 +712,9 @@ describe("formatCheckRow", () => {
         pr: null,
         labels: null,
         terminals: [
-          { address: "vps/t9", state: "live", status: "working", turn: 3 },
-          { address: "vps/t1", state: "live", status: "idle", turn: 5 },
-          { address: "t5", state: "finished", status: "finished(exit 1)", turn: 0 },
+          { address: "vps/t9", state: "live", status: "working", turn: 3, labels: null },
+          { address: "vps/t1", state: "live", status: "idle", turn: 5, labels: null },
+          { address: "t5", state: "finished", status: "finished(exit 1)", turn: 0, labels: null },
         ],
       }),
     ).toBe(
