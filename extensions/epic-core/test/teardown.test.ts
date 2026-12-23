@@ -125,6 +125,44 @@ afterEach(() => {
   }
 });
 
+describe("teardownIssue — happy path", () => {
+  it("stops the terminal (rm once finished), removes the worktree, deletes the merged-PR branch, prunes", async () => {
+    // The kill flips the terminal: every get after it reports finished.
+    let killed = false;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        return harness.ok("");
+      },
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => harness.ok(killed ? getRecord({ state: "finished", status: null }) : getRecord()),
+    );
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT);
+
+    expect(result).toEqual({
+      stoppedTerminal: "t9",
+      removedWorktree: WORKTREE,
+      deletedBranch: BRANCH,
+      notes: [],
+    });
+    const seq = harness.calls.map((c) => c.cmd.join(" "));
+    const killAt = seq.findIndex((s) => s.startsWith("hc kill t9"));
+    const getAfterKill = seq.findIndex((s, i) => i > killAt && s.startsWith("hc get t9"));
+    const rmAt = seq.findIndex((s) => s.startsWith("hc rm t9"));
+    expect(killAt).toBeGreaterThan(-1);
+    expect(getAfterKill, "polls after the kill").toBeGreaterThan(killAt);
+    expect(rmAt, "rm only after polling to finished").toBeGreaterThan(getAfterKill);
+    expect(seq.some((s) => s.startsWith("git worktree remove --force /repo-issue-7"))).toBe(true);
+    expect(seq.some((s) => s.startsWith("git branch -D repo/issue-7"))).toBe(true);
+    expect(seq.some((s) => s.startsWith("git worktree prune"))).toBe(true);
+  });
+});
+
 describe("teardownIssue — env gate (Decision 7 as amended: refuse outside a core terminal)", () => {
   it("refuses when HC_SCOPE is unset instead of silently driving a core", async () => {
     delete process.env.HC_SCOPE;
