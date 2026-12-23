@@ -234,9 +234,13 @@ export async function stopTerminal(address: string, options?: StopTerminalOption
   return { notes, stillLive };
 }
 
-/** Set labels on a terminal (`hc label <t> k=v...`; `k=` removes). */
-export function coreLabel(address: string, labels: string[]): void {
-  shellOrThrow(["hc", "label", address, ...labels]);
+/**
+ * Set labels on a terminal (`hc label <t> k=v...`; `k=` removes) WITHOUT
+ * failing the caller — labels are optional metadata (CALL-3), and a label
+ * failure must never roll a healthy spawned agent back.
+ */
+export function coreLabelSoft(address: string, labels: string[]): ShellResult {
+  return shell(["hc", "label", address, ...labels]);
 }
 
 /**
