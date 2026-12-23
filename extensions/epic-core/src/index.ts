@@ -61,7 +61,8 @@ export default function epicCoreApplication(pi: ExtensionAPI) {
       "Spawn one issue as a visible pi agent in its own worktree + herdr-core terminal: git worktree add, " +
       "then `hc run --bg --name imp-<n> --cwd <worktree> -- pi --approve` and the implementer prompt pasted via " +
       "`hc send`. Refuses when the issue already has a worktree/branch, and rolls the worktree, branch and " +
-      "terminal back when any step fails. Requires running inside a herdr core terminal (HC_SCOPE set).",
+      "terminal back when any step fails (except while the agent terminal is still live — its worktree/branch " +
+      "are kept so live work is never deleted). Requires running inside a herdr core terminal (HC_SCOPE set).",
     promptSnippet: "Spawn an issue as a pi agent in a herdr-core terminal",
     promptGuidelines: [
       "Use epic_spawn for each confirmed NEXT UP pick after epic_next_picks — it creates the worktree and the agent terminal in one call.",

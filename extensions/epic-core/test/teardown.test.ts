@@ -353,6 +353,71 @@ describe("teardownIssue — unreportable live cwd is fail-closed (never delete o
   });
 });
 
+describe("teardownIssue — stopTerminal coverage (kill failure continues; gone at entry)", () => {
+  it("notes a failed kill but keeps polling and rms once the terminal finishes on its own", async () => {
+    let killed = false;
+    let killAttempts = 0;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        killAttempts += 1;
+        return harness.fail("already hung up");
+      },
+    );
+    // Live at the guard get, live at stopTerminal's entry get (so the kill is
+    // attempted), then finished on the post-kill poll despite the kill failure.
+    let gets = 0;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => {
+        gets += 1;
+        return gets >= 3
+          ? harness.ok(getRecord({ state: "finished", status: null, turn: 4 }))
+          : harness.ok(getRecord());
+      },
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "rm", () => harness.ok(""));
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT);
+
+    expect(result.terminalStillLive).toBe(false);
+    expect(result.stoppedTerminal).toBe("t9");
+    expect(result.removedWorktree).toBe(WORKTREE);
+    expect(result.deletedBranch).toBe(BRANCH);
+    expect(result.notes).toEqual([
+      expect.stringMatching(/hc kill failed for t9: already hung up \(continuing to poll\)/),
+    ]);
+    expect(killAttempts).toBe(1);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "rm")).toBe(true);
+  });
+
+  it("notes the terminal gone at stopTerminal's entry and proceeds without rm", async () => {
+    // Guard get (#1) passes with the worktree cwd, but stopTerminal's entry
+    // get (#2) reports not_found — the terminal vanished in between.
+    let gets = 0;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => {
+        gets += 1;
+        return gets === 1 ? harness.ok(getRecord()) : harness.ok('{"error":{"kind":"not_found"}}');
+      },
+    );
+    givenTeardownableRepo();
+
+    const result = await teardownIssue(ISSUE, REPO_ROOT);
+
+    expect(result.terminalStillLive).toBe(false);
+    expect(result.notes).toEqual([
+      "terminal t9 is gone (no record) — nothing to stop or remove",
+    ]);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && ["kill", "rm"].includes(c.cmd[1]!))).toBe(false);
+    expect(result.removedWorktree).toBe(WORKTREE);
+    expect(result.deletedBranch).toBe(BRANCH);
+  });
+});
+
 describe("teardownIssue — happy path", () => {
   it("stops the terminal (rm once finished), removes the worktree, deletes the merged-PR branch, prunes", async () => {
     // The kill flips the terminal: every get after it reports finished.

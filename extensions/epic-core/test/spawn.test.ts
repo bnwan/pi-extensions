@@ -239,7 +239,13 @@ describe("spawnPick — rollback resolves a name-blocked or orphaned terminal (i
     );
     harness.respond(
       (cmd) => cmd[0] === "hc" && cmd[1] === "get",
-      () => harness.ok(killed ? terminalRecord({ state: "finished", status: null, turn: 1 }) : terminalRecord()),
+      (cmd) =>
+        harness.ok(
+          killed
+            // Echo the queried address (mock fidelity, as in teardown.test.ts).
+            ? terminalRecord({ state: "finished", status: null, turn: 1, address: cmd[2] ?? ADDRESS })
+            : terminalRecord({ address: cmd[2] ?? ADDRESS }),
+        ),
     );
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
       harness.ok(
