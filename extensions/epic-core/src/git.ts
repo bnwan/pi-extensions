@@ -190,25 +190,58 @@ export function mainRepoRoot(shell: (cmd: string[]) => string, cwd: string): str
  */
 export function issueFromTerminalCwd(cwd: string, mainRoot: string, repoName: string): number | null {
   const root = mainRoot.replace(/\/+$/, "");
-  const parent = dirname(root);
-  const prefix = parent === "/" ? "" : parent; // filesystem root: avoid a "//" prefix
   if (cwd === "" || cwd.replace(/\/+$/, "") === root) {
     return null;
   }
-  // Round 7 extraction: the FIRST path segment under the main root's parent
-  // (the sibling-worktree slot spawn writes into) — a parent directory named
-  // `issue-<n>` anywhere else on the path cannot hijack the number, and a
-  // worktree subdirectory ("markky-4/src") extracts from its first segment.
-  // Outside the parent the relative path starts with ".." → extract fails →
-  // fail closed (a foreign layout never attributes).
+  // Round 7/8 extraction: the FIRST path segment of the terminal's cwd under
+  // the root's PARENT — the sibling-worktree slot spawn writes into. A parent
+  // directory named `issue-<n>` elsewhere on the path cannot hijack the
+  // number, and a worktree subdirectory ("markky-4/src") extracts from its
+  // first segment. The main root and hc's reported cwd can be in different
+  // forms (physical vs logical — `git` resolves symlinks, `hc` reports what
+  // it was launched with), so both are tried; every candidate is confirmed
+  // with cwdIsWorktree, so a foreign layout still fails closed.
   const trimmed = cwd.replace(/\/+$/, "");
-  const rel = trimmed.startsWith(`${prefix}/`) ? trimmed.slice(prefix.length + 1) : trimmed;
-  const issue = issueFromWorktreePath(rel.split("/")[0]);
-  if (issue === null) {
-    return null;
+  // Both path forms of each side (realpath resolves symlinks; the reported
+  // form is what hc/git were given). Every candidate is confirmed with
+  // cwdIsWorktree, so a foreign layout still fails closed.
+  const candidateRoots = [root];
+  try {
+    const real = realpathSync(root);
+    if (real !== root) {
+      candidateRoots.push(real);
+    }
+  } catch {
+    // The root is not resolvable on this machine — the logical form only.
   }
-  // The worktree spawn creates is a SIBLING of the MAIN repo root — resolved
-  // so it compares equal to the paths `git worktree list` and hc report.
-  const expected = buildIssueWorktreePath(root, repoName, issue);
-  return cwdIsWorktree(cwd, expected) ? issue : null;
+  const candidateCwds = [trimmed];
+  try {
+    const real = realpathSync(trimmed);
+    if (real !== trimmed) {
+      candidateCwds.push(real);
+    }
+  } catch {
+    // The cwd does not exist (worktree pruned mid-check) — the logical form.
+  }
+  for (const candidateRoot of candidateRoots) {
+    const parent = dirname(candidateRoot).replace(/\/+$/, "");
+    const prefix = parent === "/" ? "" : parent; // filesystem root: avoid a "//" prefix
+    for (const candidateCwd of candidateCwds) {
+      const rel = candidateCwd.startsWith(`${prefix}/`)
+        ? candidateCwd.slice(prefix.length + 1)
+        : null;
+      if (rel === null) {
+        continue;
+      }
+      const issue = issueFromWorktreePath(rel.split("/")[0]);
+      if (issue === null) {
+        continue;
+      }
+      const expected = buildIssueWorktreePath(candidateRoot, repoName, issue);
+      if (cwdIsWorktree(cwd, expected)) {
+        return issue;
+      }
+    }
+  }
+  return null;
 }

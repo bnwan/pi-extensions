@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -159,6 +159,32 @@ describe("issueFromTerminalCwd — extraction", () => {
     expect(issueFromTerminalCwd("/Users/x/issue-12/markky-issue-4", mainRoot, "markky")).toBe(4);
   });
 
+  it("attributes across physical-vs-logical forms of the main root (round 8 dual-form)", () => {
+    // git resolves symlinks when resolving the repo; hc reports the launch
+    // cwd as given. With a symlink, the main root is PHYSICAL and the hc cwd
+    // LOGICAL (and the reverse) — both attribute; a foreign layout stays
+    // unattributed. Fully deterministic: the alias is created in the test.
+    const { symlinkSync } = require("node:fs") as typeof import("node:fs");
+    const base = mkdtempSync(join(tmpdir(), "dual-"));
+    try {
+      const mainRoot = join(base, "xrepro", "main");
+      mkdirSync(join(mainRoot, "src"), { recursive: true });
+      // The spawned issue worktree exists (a real agent runs in it) and is
+      // reached through the alias — both path forms resolve.
+      symlinkSync(join(base, "xrepro"), join(base, "link"));
+      mkdirSync(join(base, "link", "main-issue-4", "src"), { recursive: true });
+      const physicalMain = realpathSync(mainRoot);
+      const logicalCwd = join(base, "link", "main-issue-4");
+      const physicalCwd = join(physicalMain, "..", "main-issue-4");
+      expect(issueFromTerminalCwd(logicalCwd, physicalMain, "main")).toBe(4);
+      expect(issueFromTerminalCwd(join(physicalCwd, "src"), join(base, "xrepro", "main"), "main")).toBe(4);
+      // Foreign layout: still fail closed.
+      expect(issueFromTerminalCwd(join(base, "elsewhere", "xdir-issue-4"), physicalMain, "main")).toBe(null);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("keeps attributing worktree SUB-directories when an ancestor is named issue-<n> (round 7)", () => {
     // The round-7 extraction reads the FIRST segment under the main root's
     // parent — `markky-issue-4/src` extracts 4, not the parent's issue-12.
@@ -180,12 +206,19 @@ describe("cwdIsWorktree — realpath aliasing", () => {
         expect(cwdIsWorktree(join(physical, "wt", "sub"), join(base, "wt"))).toBe(true);
         expect(cwdIsWorktree(join(base, "wt", "sub"), join(physical, "wt"))).toBe(true);
         expect(cwdIsWorktree(join(physical, "wt"), join(base, "wt"))).toBe(true);
-        // Round 7 negative: a SIBLING under the same alias must not match.
+        // Round 8 negative: a real SIBLING directory under the same alias
+        // must not match (a real path exercises the realpath rule, not the
+        // nonexistent-path catch branch), in both argument orders.
+        mkdirSync(join(base, "other"), { recursive: true });
+        expect(cwdIsWorktree(join(physical, "other"), join(base, "wt"))).toBe(false);
         expect(cwdIsWorktree(join(base, "other"), join(base, "wt"))).toBe(false);
         expect(cwdIsWorktree(join(base, "wt"), join(base, "other"))).toBe(false);
       } else {
-        // Not aliased on this platform — the exact/subdir forms still match.
+        // Not aliased on this platform — the exact/subdir forms still match,
+        // and a real sibling directory still does not.
         expect(cwdIsWorktree(join(base, "wt", "sub"), join(base, "wt"))).toBe(true);
+        mkdirSync(join(base, "other"), { recursive: true });
+        expect(cwdIsWorktree(join(base, "other"), join(base, "wt"))).toBe(false);
       }
     } finally {
       rmSync(base, { recursive: true, force: true });
