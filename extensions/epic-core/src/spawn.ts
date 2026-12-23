@@ -1,5 +1,5 @@
 import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
-import { coreRun, coreSend, isCoreEnv } from "./core";
+import { coreRun, coreSend, isCoreEnv, runArgv } from "./core";
 import { buildIssueBranch, buildIssueWorktreePath, parseGitWorktreeList, repoNameFromRoot } from "./git";
 import { buildSpawnPrompt } from "./prompts";
 import { shellOrThrow } from "./shell";
@@ -51,7 +51,28 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
   const repoName = repoNameFromRoot(repoRoot);
   const branch = buildIssueBranch(repoName, options.issue);
   const worktree = buildIssueWorktreePath(repoRoot, repoName, options.issue);
+  const base = options.baseBranch ?? DEFAULT_BASE_BRANCH;
   const agent = `${AGENT_PREFIX}${options.issue}`;
+
+  if (options.dryRun === true) {
+    notify("DRY RUN — no worktree or terminal will be created:");
+    notify(`  git worktree add -b ${branch} ${worktree} ${base}`);
+    notify(`  ${runArgv({ name: agent, cwd: worktree, argv: ["pi", "--approve"], machine: options.machine }).join(" ")}`);
+    notify(`  hc send ${agent} <implementer prompt for #${options.issue}>`);
+    if (options.epic !== undefined) {
+      notify(`  hc label ${agent} epic=${options.epic} issue=${options.issue}`);
+    }
+    notify("  (send/label address the terminal address resolved from hc run, not the agent name)");
+    return {
+      issue: options.issue,
+      agent,
+      worktree,
+      branch,
+      terminal: null,
+      gate: options.gate === true,
+      spawnedAt: new Date().toISOString(),
+    };
+  }
 
   // Never double-assign: refuse when the issue already has a worktree/branch.
   const worktrees = parseGitWorktreeList(
@@ -62,7 +83,6 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
   }
 
   notify(`Creating worktree ${worktree} on ${branch}…`);
-  const base = options.baseBranch ?? DEFAULT_BASE_BRANCH;
   shellOrThrow(["git", "worktree", "add", "-b", branch, worktree, base], options.cwd);
 
   // Start the pi agent in a background core terminal. pi --approve trusts
