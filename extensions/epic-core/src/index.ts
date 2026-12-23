@@ -5,6 +5,7 @@ import { teardownIssue } from "./check";
 import { coreLs, isCoreEnv } from "./core";
 import { resolveProjectDir } from "./projectDir";
 import { spawnPick } from "./spawn";
+import type { CheckRow } from "./types";
 
 /**
  * Minimal epic-core extension surface (issue #2's /epic-core-status command
@@ -13,6 +14,43 @@ import { spawnPick } from "./spawn";
  * (epic_next_picks, epic_check on core). Child A kept only the status command
  * so the extension loads on the VPS pi for fixture capture.
  */
+
+/**
+ * One check row, formatted (skill "Monitoring"). While the agent works the
+ * bracket carries its turn — `[working turn 3]`; a finished terminal prints
+ * the explicit exit outcome — `[finished exit 1]` — so a crashed agent is
+ * never read as idle; a statusless live agent shows `[unknown]`. The core
+ * terminal's address (not a pane id) rides along, and surfaced labels print
+ * beside the agent when `hc` reports any.
+ */
+export function formatCheckRow(row: CheckRow): string {
+  const parts = [`#${row.issue}:`];
+  if (row.agent) {
+    const finished = row.status?.match(/^finished\(exit (.*)\)$/);
+    const bracket = finished
+      ? `finished exit ${finished[1]}`
+      : row.status !== null && row.turn !== null
+        ? `${row.status} turn ${row.turn}`
+        : (row.status ?? "unknown");
+    parts.push(`agent ${row.agent} [${bracket}] (terminal ${row.terminal ?? "?"})`);
+    if (row.labels !== null && Object.keys(row.labels).length > 0) {
+      const labels = Object.entries(row.labels)
+        .map(([key, value]) => `${key}=${value}`)
+        .join(" ");
+      parts.push(`labels ${labels}`);
+    }
+  }
+  if (row.worktree) {
+    parts.push(`worktree ${row.branch ?? row.worktree}`);
+  }
+  if (row.pr) {
+    parts.push(`open PR #${row.pr}`);
+  }
+  if (!row.agent && !row.worktree && !row.pr) {
+    parts.push("(stale)");
+  }
+  return parts.join(" ");
+}
 
 /** Shared optional parameter: run the tool against another repo than the session cwd. */
 const PROJECT_DIR_PARAM = Type.String({
