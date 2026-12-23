@@ -68,6 +68,15 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
       notes.push(
         `terminal ${agentName} (${address}) disappeared between lookup and get — nothing to stop`,
       );
+    } else if (terminal.cwd === "" && terminal.state === "live") {
+      // Fail closed: a live terminal whose cwd hc won't report cannot be
+      // verified against the worktree — deleting the worktree would fail open
+      // onto a live agent. Keep everything, loudly.
+      notes.push(
+        `terminal ${agentName} (${address}) is live but its cwd is unreportable — cannot verify it sits in the worktree; worktree and branch kept`,
+      );
+      stoppedTerminal = address;
+      terminalStillLive = true;
     } else if (terminal.cwd === worktree) {
       const stop = await stopTerminal(address, options?.stop);
       notes.push(...stop.notes);

@@ -346,6 +346,8 @@ describe("teardownIssue — unreportable live cwd is fail-closed (never delete o
     expect(result.deletedBranch).toBe(null);
     expect(result.notes).toEqual([
       "terminal imp-7 (t9) is live but its cwd is unreportable — cannot verify it sits in the worktree; worktree and branch kept",
+      expect.stringMatching(/worktree \/repo-issue-7 KEPT — the agent terminal is still running in it/),
+      expect.stringMatching(/local branch repo\/issue-7 NOT deleted — worktree kept, branch checked out/),
     ]);
     expect(harness.calls.some((c) => c.cmd[0] === "hc" && ["kill", "rm"].includes(c.cmd[1]!))).toBe(false);
   });
