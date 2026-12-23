@@ -154,9 +154,93 @@ export function coreRm(address: string): ShellResult {
   return shell(["hc", "rm", address]);
 }
 
-/** Set labels on a terminal (`hc label <t> k=v...`; `k=` removes). */
-export function coreLabel(address: string, labels: string[]): void {
-  shellOrThrow(["hc", "label", address, ...labels]);
+export type StopTerminalOptions = {
+  /** Test seam; defaults to a 0.5 s-backed real setTimeout. */
+  sleep?: (ms: number) => Promise<void>;
+  intervalMs?: number;
+  timeoutMs?: number;
+};
+
+/** Result of stopping one terminal: notes describe anything that went off-script. */
+export type StoppedTerminal = {
+  notes: string[];
+  /**
+   * True ONLY when a terminal is (still) running that we left in place — the
+   * never-rm-a-live-terminal guarantee. Callers must NOT delete the worktree
+   * that terminal is sitting in while this is true.
+   */
+  stillLive: boolean;
+};
+
+/** Poll cadence for stopTerminal (epic #1 amendment: poll every 0.5 s). */
+export const STOP_POLL_INTERVAL_MS = 500;
+/** Give up after 10 s and leave a still-live terminal alone (never rm live). */
+export const STOP_POLL_TIMEOUT_MS = 10_000;
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Stop a spawned agent terminal (spawn rollback + teardown): kill → poll → rm.
+ * `hc rm` removes only FINISHED terminals (epic #1 amendment), so after
+ * `coreKill` the terminal is polled via `coreGet` (every 0.5 s, up to 10 s)
+ * until `state === "finished"`, then `coreRm`. A terminal already finished is
+ * removed directly with `coreRm`. On a kill failure the note is recorded and
+ * the poll continues. If it is still live after the timeout, a note is
+ * recorded and the terminal is LEFT ALONE — never rm a live terminal, and the
+ * kill never widens beyond the addressed terminal (`stillLive: true`).
+ */
+export async function stopTerminal(address: string, options?: StopTerminalOptions): Promise<StoppedTerminal> {
+  const sleep = options?.sleep ?? defaultSleep;
+  const intervalMs = options?.intervalMs ?? STOP_POLL_INTERVAL_MS;
+  const timeoutMs = options?.timeoutMs ?? STOP_POLL_TIMEOUT_MS;
+  const notes: string[] = [];
+  let stillLive = false;
+
+  const current = coreGet(address);
+  if (current === null) {
+    notes.push(`terminal ${address} is gone (no record) — nothing to stop or remove`);
+    return { notes, stillLive };
+  }
+  if (current.state !== "finished") {
+    const kill = coreKill(address);
+    if (kill.exitCode !== 0) {
+      notes.push(`hc kill failed for ${address}: ${kill.stderr || kill.stdout} (continuing to poll)`);
+    }
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const polled = coreGet(address);
+      if (polled === null) {
+        notes.push(`terminal ${address} disappeared while stopping — nothing to remove`);
+        return { notes, stillLive };
+      }
+      if (polled.state === "finished") {
+        break;
+      }
+      if (Date.now() >= deadline) {
+        notes.push(
+          `terminal ${address} still live after ${timeoutMs} ms — not removed (never rm a live terminal)`,
+        );
+        stillLive = true;
+        return { notes, stillLive };
+      }
+      await sleep(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
+    }
+  }
+
+  const rm = coreRm(address);
+  if (rm.exitCode !== 0) {
+    notes.push(`hc rm failed for ${address}: ${rm.stderr || rm.stdout}`);
+  }
+  return { notes, stillLive };
+}
+
+/**
+ * Set labels on a terminal (`hc label <t> k=v...`; `k=` removes) WITHOUT
+ * failing the caller — labels are optional metadata (CALL-3), and a label
+ * failure must never roll a healthy spawned agent back.
+ */
+export function coreLabelSoft(address: string, labels: string[]): ShellResult {
+  return shell(["hc", "label", address, ...labels]);
 }
 
 /**
