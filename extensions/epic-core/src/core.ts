@@ -161,6 +161,17 @@ export type StopTerminalOptions = {
   timeoutMs?: number;
 };
 
+/** Result of stopping one terminal: notes describe anything that went off-script. */
+export type StoppedTerminal = {
+  notes: string[];
+  /**
+   * True ONLY when a terminal is (still) running that we left in place — the
+   * never-rm-a-live-terminal guarantee. Callers must NOT delete the worktree
+   * that terminal is sitting in while this is true.
+   */
+  stillLive: boolean;
+};
+
 /** Poll cadence for stopTerminal (epic #1 amendment: poll every 0.5 s). */
 export const STOP_POLL_INTERVAL_MS = 500;
 /** Give up after 10 s and leave a still-live terminal alone (never rm live). */
@@ -176,19 +187,19 @@ const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => set
  * removed directly with `coreRm`. On a kill failure the note is recorded and
  * the poll continues. If it is still live after the timeout, a note is
  * recorded and the terminal is LEFT ALONE — never rm a live terminal, and the
- * kill never widens beyond the addressed terminal. Returns notes ([] = clean
- * stop + rm); callers surface them instead of treating them as failures.
+ * kill never widens beyond the addressed terminal (`stillLive: true`).
  */
-export async function stopTerminal(address: string, options?: StopTerminalOptions): Promise<string[]> {
+export async function stopTerminal(address: string, options?: StopTerminalOptions): Promise<StoppedTerminal> {
   const sleep = options?.sleep ?? defaultSleep;
   const intervalMs = options?.intervalMs ?? STOP_POLL_INTERVAL_MS;
   const timeoutMs = options?.timeoutMs ?? STOP_POLL_TIMEOUT_MS;
   const notes: string[] = [];
+  let stillLive = false;
 
   const current = coreGet(address);
   if (current === null) {
     notes.push(`terminal ${address} is gone (no record) — nothing to stop or remove`);
-    return notes;
+    return { notes, stillLive };
   }
   if (current.state !== "finished") {
     const kill = coreKill(address);
@@ -200,7 +211,7 @@ export async function stopTerminal(address: string, options?: StopTerminalOption
       const polled = coreGet(address);
       if (polled === null) {
         notes.push(`terminal ${address} disappeared while stopping — nothing to remove`);
-        return notes;
+        return { notes, stillLive };
       }
       if (polled.state === "finished") {
         break;
@@ -209,7 +220,8 @@ export async function stopTerminal(address: string, options?: StopTerminalOption
         notes.push(
           `terminal ${address} still live after ${timeoutMs} ms — not removed (never rm a live terminal)`,
         );
-        return notes;
+        stillLive = true;
+        return { notes, stillLive };
       }
       await sleep(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
     }
@@ -219,7 +231,7 @@ export async function stopTerminal(address: string, options?: StopTerminalOption
   if (rm.exitCode !== 0) {
     notes.push(`hc rm failed for ${address}: ${rm.stderr || rm.stdout}`);
   }
-  return notes;
+  return { notes, stillLive };
 }
 
 /** Set labels on a terminal (`hc label <t> k=v...`; `k=` removes). */

@@ -147,7 +147,11 @@ export default function epicCoreApplication(pi: ExtensionAPI) {
       pi.appendEntry("epic-next:teardown", { issue: params.issue_number, ...result });
       const lines = [
         `Tore down #${params.issue_number}:`,
-        `  stopped terminal: ${result.stoppedTerminal ?? "(none)"}`,
+        result.stoppedTerminal === null
+          ? `  stopped terminal: (none)`
+          : result.terminalStillLive
+            ? `  attempted stop: ${result.stoppedTerminal} (STILL RUNNING — see notes)`
+            : `  stopped terminal: ${result.stoppedTerminal}`,
         `  removed worktree: ${result.removedWorktree ?? "(none)"}`,
         `  deleted branch:  ${result.deletedBranch ?? "(none)"}`,
       ];

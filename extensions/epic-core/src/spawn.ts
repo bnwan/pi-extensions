@@ -1,5 +1,5 @@
 import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
-import { coreRun, coreSend, isCoreEnv, runArgv, stopTerminal } from "./core";
+import { coreRun, coreSend, isCoreEnv, runArgv, stopTerminal, type StopTerminalOptions } from "./core";
 import { buildIssueBranch, buildIssueWorktreePath, parseGitWorktreeList, repoNameFromRoot } from "./git";
 import { buildSpawnPrompt } from "./prompts";
 import { shell, shellOrThrow } from "./shell";
@@ -27,6 +27,8 @@ export type SpawnOptions = {
   dryRun?: boolean;
   /** Base branch for the issue worktree (default "main"). */
   baseBranch?: string;
+  /** stopTerminal knobs (test seam; production uses hc's natural 0.5 s cadence). */
+  stop?: StopTerminalOptions;
   notify?: (message: string) => void;
 };
 
@@ -134,12 +136,21 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
     // Roll back everything this call created so a failed spawn never leaves an
     // orphan that blocks future runs (the in-flight guard would refuse
     // re-spawns): stop+remove the terminal we started (when one exists), then
-    // remove the worktree and delete the branch.
-    const stopNotes = terminalAddress !== null ? await stopTerminal(terminalAddress) : [];
+    // remove the worktree and delete the branch — NEVER while the agent is
+    // still running (its cwd is the worktree; deleting it destroys live work).
+    const message = error instanceof Error ? error.message : String(error);
+    const stop = terminalAddress !== null ? await stopTerminal(terminalAddress, options.stop) : null;
+    if (stop?.stillLive) {
+      throw new Error(
+        `${message}\nRollback INCOMPLETE (agent terminal ${terminalAddress} still running — worktree ${worktree} and branch ${branch} KEPT): ${stop.notes.join("; ")}`,
+      );
+    }
+    const stopNotes = stop?.notes ?? [];
     const removeWorktree = shell(["git", "worktree", "remove", "--force", worktree], repoRoot);
     const deleteBranch = shell(["git", "branch", "-D", branch], repoRoot);
     // "stopped" only when the terminal stop came back with no notes — a
-    // leftover note (still live, rm/kill failed) means we only ATTEMPTED it.
+    // leftover note (rm/kill failed on a FINISHED terminal) means we only
+    // ATTEMPTED it; a still-live terminal is handled above.
     const terminalPart =
       terminalAddress === null
         ? ""
@@ -150,12 +161,10 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
       removeWorktree.exitCode === 0 && deleteBranch.exitCode === 0
         ? `Rolled back: ${terminalPart}removed worktree ${worktree} and deleted branch ${branch}.`
         : `Rollback INCOMPLETE (worktree ${worktree} may remain — remove it manually): ${removeWorktree.stderr} ${deleteBranch.stderr}${
-            terminalAddress !== null ? `; terminal stop: attempted, see notes below` : ""
+            terminalAddress !== null ? `; terminal stop: ${stopNotes.length === 0 ? "clean" : "attempted, see notes below"}` : ""
           }`;
     const notes =
       stopNotes.length > 0 ? `\nTerminal stop notes: ${stopNotes.join("; ")}` : "";
-    throw new Error(
-      `${error instanceof Error ? error.message : String(error)}\n${rollback}${notes}`,
-    );
+    throw new Error(`${message}\n${rollback}${notes}`);
   }
 }

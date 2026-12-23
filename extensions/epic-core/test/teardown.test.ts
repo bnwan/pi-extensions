@@ -350,6 +350,7 @@ describe("teardownIssue — happy path", () => {
 
     expect(result).toEqual({
       stoppedTerminal: "t9",
+      terminalStillLive: false,
       removedWorktree: WORKTREE,
       deletedBranch: BRANCH,
       notes: [],

@@ -25,6 +25,8 @@ export type TeardownOptions = {
 export type TeardownResult = {
   /** The agent terminal address teardown stopped (or attempted to stop — notes carry the outcome). */
   stoppedTerminal: string | null;
+  /** True only when the agent terminal is still running (never rm a live terminal). */
+  terminalStillLive: boolean;
   removedWorktree: string | null;
   deletedBranch: string | null;
   notes: string[];
@@ -54,6 +56,7 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
   // (never a terminal the agent merely runs in). Names are per-machine, so the
   // in-flight record is resolved by coreFind into the machine-carrying address.
   let stoppedTerminal: string | null = null;
+  let terminalStillLive = false;
   const address = coreFind(agentName, options?.machine);
   if (address === null) {
     notes.push(
@@ -66,13 +69,25 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
         `terminal ${agentName} (${address}) disappeared between lookup and get — nothing to stop`,
       );
     } else if (terminal.cwd === worktree) {
-      notes.push(...(await stopTerminal(address, options?.stop)));
+      const stop = await stopTerminal(address, options?.stop);
+      notes.push(...stop.notes);
       stoppedTerminal = address;
+      terminalStillLive = stop.stillLive;
     } else {
       notes.push(
         `terminal ${agentName} (${address}) cwd (${terminal.cwd}) is not the issue worktree (${worktree}) — terminal left running`,
       );
     }
+  }
+
+  if (terminalStillLive) {
+    // The still-running agent's cwd IS the worktree — force-removing it (or
+    // the branch it has checked out) destroys live work. Leave both, loudly.
+    notes.push(
+      `worktree ${worktree} KEPT — the agent terminal is still running in it (stop it manually, then remove)`,
+    );
+    notes.push(`local branch ${branch} NOT deleted — worktree kept, branch checked out`);
+    return { stoppedTerminal, terminalStillLive, removedWorktree: null, deletedBranch: null, notes };
   }
 
   // Remove the worktree from the MAIN worktree first.
@@ -114,5 +129,5 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
 
   shell(["git", "worktree", "prune"], repoRoot);
 
-  return { stoppedTerminal, removedWorktree, deletedBranch, notes };
+  return { stoppedTerminal, terminalStillLive, removedWorktree, deletedBranch, notes };
 }
