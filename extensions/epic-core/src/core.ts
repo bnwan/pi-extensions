@@ -75,7 +75,7 @@ function normalizeTerminalRecord(record: unknown): CoreTerminal | null {
     name: typeof name === "string" ? name : null,
     cwd: typeof cwd === "string" ? cwd : "",
     state: state === "live" ? "live" : "finished",
-    status: normalizeStatus(getPath(r, "status")),
+    status: normalizeStatus(getPath(record, "status")),
     turn: typeof turn === "number" ? turn : null,
     agent:
       typeof agent === "string"
