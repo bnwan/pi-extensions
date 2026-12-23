@@ -12,6 +12,7 @@ Monorepo for Pi extensions.
 
 - `implement-issue` — global `/implement-issue <issue-number>` workflow extension
 - `epic-next` — tools (`epic_next_picks`, `epic_spawn`, `epic_check`, `epic_teardown`) + `/epic-check` command backing the `epic-next` orchestrator skill: live state sync, parallel-safe pick computation, living-plan-comment patching, visible herdr agent spawns with equal-width pane math, and post-merge teardown
+- `epic-core` — the same four tools + `/epic-check` + `/epic-core-status` on **herdr-core** (`hc` / core terminals instead of the herdr TUI): same tool names and picks contract as `epic-next` (never load both in one pi); backs the `epic-core` skill so epic children run on a VPS core and are visible/answerable from the Herdr phone app
 
 ## Development
 
