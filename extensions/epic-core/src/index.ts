@@ -1,19 +1,29 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import { teardownIssue } from "./check";
+import { runEpicCheck, teardownIssue } from "./check";
 import { coreLs, isCoreEnv } from "./core";
+import { runEpicPipeline } from "./pipeline";
 import { resolveProjectDir } from "./projectDir";
 import { spawnPick } from "./spawn";
 import type { CheckRow } from "./types";
 
 /**
- * Minimal epic-core extension surface (issue #2's /epic-core-status command
- * plus issue #3's spawn + teardown tools; #2's index comment): the four epic
- * tools arrive in Children B (this slice: epic_spawn, epic_teardown) and C
- * (epic_next_picks, epic_check on core). Child A kept only the status command
- * so the extension loads on the VPS pi for fixture capture.
+ * The epic-core extension surface (issues #2–#4): the four epic tools on
+ * herdr-core — epic_next_picks + epic_check (this slice, #4), epic_spawn +
+ * epic_teardown (#3) — plus the /epic-core-status (#2) and /epic-check (#4)
+ * commands. Same tool names and picks contract as epic-next (Decision 2/
+ * Decision 9): the orchestrator flow is unchanged when the VPS pi loads
+ * epic-core instead of epic-next.
  */
+
+/** Re-sync an epic's live state and compute the parallel-safe picks (skill steps 1–5 + 7). */
+const PICKS_DESCRIPTION = [
+  "Re-sync an epic's live state (open PRs, git worktrees, core terminal agents, assignees), discover its open",
+  "children via timeline cross-references and Umbrella/Parent links, extract files + blocked-by from issue bodies,",
+  "compute the parallel-safe NEXT UP picks (hard refuse on file overlap, skip in-flight/blocked), and patch the",
+  "epic's living-plan status comment. Returns the full report. Runs gh/git/hc — takes a few seconds.",
+].join(" ");
 
 /**
  * One check row, formatted (skill "Monitoring"). While the agent works the
@@ -91,6 +101,103 @@ export default function epicCoreApplication(pi: ExtensionAPI) {
     },
   });
 
+  // ── epic_next_picks — the deterministic coordinator run (skill steps 1–5 + 7) ──
+  pi.registerTool({
+    name: "epic_next_picks",
+    label: "Epic next picks",
+    description: PICKS_DESCRIPTION,
+    promptSnippet: "Re-sync epic state and compute the parallel-safe next issues to spawn",
+    promptGuidelines: [
+      "Use epic_next_picks at the start of every epic-core run instead of running gh/git/hc commands manually.",
+      "When an issue body describes files or ordering in prose that the extraction missed, re-run epic_next_picks with extra_files or extra_blocked_by overrides.",
+      "Treat picks flagged high-risk as --gate spawns (the agent stops before PR creation); picks with no files detected need scope verification before spawning.",
+    ],
+    parameters: Type.Object({
+      epic_number: Type.Number({ description: "Epic issue number, e.g. 823" }),
+      cap: Type.Optional(
+        Type.Number({ description: "Max concurrent core terminal agents (default 2). Raise only when the user asks." }),
+      ),
+      extra_files: Type.Optional(
+        Type.Array(
+          Type.Object({
+            issue: Type.Number({ description: "Issue number" }),
+            files: Type.Array(Type.String({ description: "Repo path the body mentions" })),
+          }),
+          { description: "Files the extraction missed, from reading issue bodies" },
+        ),
+      ),
+      extra_blocked_by: Type.Optional(
+        Type.Array(
+          Type.Object({
+            issue: Type.Number({ description: "Issue number" }),
+            blocked_by: Type.Array(Type.Number({ description: "Blocking issue number" })),
+          }),
+          { description: "Blocked-by references the extraction missed" },
+        ),
+      ),
+      exclude_issues: Type.Optional(
+        Type.Array(Type.Number(), { description: "Issue numbers to exclude as candidates" }),
+      ),
+      dry_run: Type.Optional(
+        Type.Boolean({ description: "Compute the report without patching the plan comment" }),
+      ),
+      project_dir: Type.Optional(PROJECT_DIR_PARAM),
+    }),
+    async execute(_toolCallId, params, _signal, onUpdate, ctx) {
+      onUpdate?.({
+        content: [{ type: "text", text: `Syncing epic #${params.epic_number} live state…` }],
+        details: {},
+      });
+      const result = runEpicPipeline({
+        epic: params.epic_number,
+        cwd: resolveProjectDir(params, ctx.cwd),
+        cap: params.cap,
+        extraFiles: params.extra_files,
+        extraBlockedBy: params.extra_blocked_by?.map((e) => ({ issue: e.issue, blockedBy: e.blocked_by })),
+        excludeIssues: params.exclude_issues,
+        dryRun: params.dry_run,
+      });
+      return {
+        content: [{ type: "text", text: result.report }],
+        details: { result },
+      };
+    },
+  });
+
+  // ── epic_check — live status of in-flight epic work (skill "Monitoring") ──
+  pi.registerTool({
+    name: "epic_check",
+    label: "Epic check",
+    description:
+      "Live status of in-flight epic work: every issue with a core terminal agent, git worktree, or open PR, " +
+      "with the agent's current state (working/blocked/done/finished exit <code>) and open PR numbers. " +
+      "Read-only; safe to call any time.",
+    promptSnippet: "Poll live state of in-flight epic agents, worktrees, and PRs",
+    promptGuidelines: [
+      "Use epic_check when the user asks to check epic progress or on any epic-core re-invocation before handling completions.",
+      "For a done/finished agent, read its recent output via `hc read <terminal-address> --lines 120` in bash for its result summary (the row's terminal field has the address; addresses by name fail).",
+    ],
+    parameters: Type.Object({
+      project_dir: Type.Optional(PROJECT_DIR_PARAM),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const rows = await runEpicCheck(resolveProjectDir(params, ctx.cwd));
+      const lines = checkReportLines(rows);
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: { rows },
+      };
+    },
+  });
+
+  // ── /epic-check — interactive status without an LLM round-trip ──
+  pi.registerCommand("epic-check", {
+    description: "Show live status of in-flight epic agents, worktrees, and PRs on herdr-core",
+    handler: async (args, ctx) => {
+      const rows = await runEpicCheck(resolveProjectDir({ project_dir: args }, ctx.cwd));
+      ctx.ui.notify(checkReportLines(rows).join("\n"), "info");
+    },
+  });
   // ── epic_spawn — spawn one pick as a pi agent in a core terminal (skill step 6) ──
   pi.registerTool({
     name: "epic_spawn",
@@ -203,4 +310,18 @@ export default function epicCoreApplication(pi: ExtensionAPI) {
       };
     },
   });
+}
+
+/** The check tool/command text: an honest note outside a core, then the rows. */
+function checkReportLines(rows: CheckRow[]): string[] {
+  const lines =
+    rows.length === 0
+      ? ["No in-flight epic work found (no imp-* terminals, issue worktrees, or open issue PRs)."]
+      : rows.map(formatCheckRow);
+  if (!isCoreEnv()) {
+    lines.push(
+      "core not reachable (HC_SCOPE unset or `hc` missing) — agent states not checked; rows below are worktree/PR-sourced",
+    );
+  }
+  return lines;
 }
