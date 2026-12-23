@@ -278,8 +278,8 @@ describe("teardownIssue — machine-scoped resolution (Decision 7 as amended)", 
   });
 });
 
-describe("teardownIssue — stop timeout (never rm a live terminal)", () => {
-  it("records a note and leaves the terminal alone when it never reaches finished", async () => {
+describe("teardownIssue — stop timeout (never rm a live terminal, never delete its worktree)", () => {
+  it("keeps the worktree + branch and reports still-live when the terminal never reaches finished", async () => {
     // get ALWAYS reports live even after kill.
     harness.respond(
       (cmd) => cmd[0] === "hc" && cmd[1] === "get",
@@ -291,10 +291,20 @@ describe("teardownIssue — stop timeout (never rm a live terminal)", () => {
       stop: { timeoutMs: 100, intervalMs: 20, sleep: async () => {} },
     });
 
+    expect(result.terminalStillLive).toBe(true);
+    expect(result.stoppedTerminal).toBe("t9");
+    // The terminal is still running IN the worktree — deleting the worktree
+    // (its cwd) or the branch it has checked out would destroy live work.
+    expect(result.removedWorktree).toBe(null);
+    expect(result.deletedBranch).toBe(null);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "rm")).toBe(false);
+    expect(harness.calls.some((c) => c.cmd[0] === "git" && c.cmd[1] === "worktree" && c.cmd[2] === "remove")).toBe(false);
+    expect(harness.calls.some((c) => c.cmd[0] === "git" && c.cmd[1] === "branch")).toBe(false);
     expect(result.notes).toEqual([
       expect.stringMatching(/terminal t9 still live after 100 ms — not removed \(never rm a live terminal\)/),
+      expect.stringMatching(/worktree \/repo-issue-7 KEPT — the agent terminal is still running in it/),
+      expect.stringMatching(/local branch repo\/issue-7 NOT deleted — worktree kept, branch checked out/),
     ]);
-    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "rm")).toBe(false);
   });
 });
 
