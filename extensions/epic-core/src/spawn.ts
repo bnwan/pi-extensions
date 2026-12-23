@@ -54,6 +54,16 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
   const base = options.baseBranch ?? DEFAULT_BASE_BRANCH;
   const agent = `${AGENT_PREFIX}${options.issue}`;
 
+  // Never double-assign: refuse when the issue already has a worktree/branch.
+  // Runs before the dry-run branch so a dry run refuses too — printing a plan
+  // for a spawn that would be refused would be a lie.
+  const worktrees = parseGitWorktreeList(
+    shellOrThrow(["git", "worktree", "list", "--porcelain"], options.cwd),
+  );
+  if (worktrees.some((w) => w.branch === branch || w.path === worktree)) {
+    throw new Error(`Issue #${options.issue} already has a worktree/branch (${branch}) — it is in flight.`);
+  }
+
   if (options.dryRun === true) {
     notify("DRY RUN — no worktree or terminal will be created:");
     notify(`  git worktree add -b ${branch} ${worktree} ${base}`);
@@ -72,14 +82,6 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
       gate: options.gate === true,
       spawnedAt: new Date().toISOString(),
     };
-  }
-
-  // Never double-assign: refuse when the issue already has a worktree/branch.
-  const worktrees = parseGitWorktreeList(
-    shellOrThrow(["git", "worktree", "list", "--porcelain"], options.cwd),
-  );
-  if (worktrees.some((w) => w.branch === branch || w.path === worktree)) {
-    throw new Error(`Issue #${options.issue} already has a worktree/branch (${branch}) — it is in flight.`);
   }
 
   notify(`Creating worktree ${worktree} on ${branch}…`);
