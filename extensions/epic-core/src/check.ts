@@ -23,7 +23,7 @@ export type TeardownOptions = {
 };
 
 export type TeardownResult = {
-  /** The agent terminal address that was stopped (kill → poll → rm). */
+  /** The agent terminal address teardown stopped (or attempted to stop — notes carry the outcome). */
   stoppedTerminal: string | null;
   removedWorktree: string | null;
   deletedBranch: string | null;
