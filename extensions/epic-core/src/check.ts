@@ -55,9 +55,22 @@ export async function runEpicCheck(cwd: string): Promise<CheckRow[]> {
     if (named) {
       const row = touch(Number(named[1]));
       row.agent = terminal.name;
-      row.status = terminal.status;
       row.terminal = terminal.address;
       row.turn = terminal.turn;
+      if (terminal.state === "finished") {
+        // `hc ls --all` carries no authoritative exit outcome (epic #1
+        // amendment) — fetch exit_code (and labels) per finished terminal;
+        // the N+1 cost is accepted at ≤ cap + a handful of terminals. The
+        // status distinguishes finished explicitly so a crashed agent is
+        // never read as idle; labels surface only on these rows (Decision 8).
+        const detail = coreGet(terminal.address);
+        row.status = `finished(exit ${detail?.exit_code ?? "?"})`;
+        if (detail !== null && detail.labels !== null) {
+          row.labels = detail.labels;
+        }
+      } else {
+        row.status = terminal.status;
+      }
     }
   }
   for (const worktree of worktrees) {
