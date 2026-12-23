@@ -1,5 +1,5 @@
 import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
-import { coreRun, coreSend, isCoreEnv, runArgv, stopTerminal, type StopTerminalOptions } from "./core";
+import { coreFind, coreRun, coreSend, isCoreEnv, runArgv, stopTerminal, type StopTerminalOptions } from "./core";
 import { buildIssueBranch, buildIssueWorktreePath, parseGitWorktreeList, repoNameFromRoot } from "./git";
 import { buildSpawnPrompt } from "./prompts";
 import { shell, shellOrThrow } from "./shell";
@@ -139,6 +139,18 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
     // remove the worktree and delete the branch — NEVER while the agent is
     // still running (its cwd is the worktree; deleting it destroys live work).
     const message = error instanceof Error ? error.message : String(error);
+    if (terminalAddress === null) {
+      // hc run may have created the terminal but failed to hand back a parsable
+      // record, or a leftover imp-<n> blocks the name — the rollback contract
+      // targets imp-<n>, so resolve it (machine-scoped, best-effort) before
+      // claiming the terminal state.
+      try {
+        terminalAddress = coreFind(agent, options.machine);
+      } catch {
+        // Resolution failure tolerated; the message below just omits the
+        // terminal part — a failed hc ls is never a rollback lie.
+      }
+    }
     const stop = terminalAddress !== null ? await stopTerminal(terminalAddress, options.stop) : null;
     if (stop?.stillLive) {
       throw new Error(
