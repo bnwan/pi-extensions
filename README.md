@@ -24,8 +24,11 @@ bun install
 Run tests:
 
 ```bash
-bun test
+bun run test       # per-package vitest via the workspace filter
 ```
+
+(Plain `bun test` fails at the root: the suites are vitest and use vitest-only APIs
+like `vi.hoisted`.)
 
 Run type checks:
 
