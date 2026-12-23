@@ -1,5 +1,5 @@
 import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
-import { coreRun, coreSend, isCoreEnv, runArgv } from "./core";
+import { coreLabel, coreRun, coreSend, isCoreEnv, runArgv } from "./core";
 import { buildIssueBranch, buildIssueWorktreePath, parseGitWorktreeList, repoNameFromRoot } from "./git";
 import { buildSpawnPrompt } from "./prompts";
 import { shellOrThrow } from "./shell";
@@ -101,6 +101,11 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
   // pastes and presses Enter — no --wait, so agents run in parallel.
   notify(`Prompting ${agent} (gate=${options.gate === true})…`);
   coreSend(started.address, buildSpawnPrompt({ issue: options.issue, worktree, gate: options.gate === true }));
+
+  // Labels are opportunistic (CALL-3): epic/issue when known, nothing otherwise.
+  if (options.epic !== undefined) {
+    coreLabel(started.address, [`epic=${options.epic}`, `issue=${options.issue}`]);
+  }
 
   return {
     issue: options.issue,
