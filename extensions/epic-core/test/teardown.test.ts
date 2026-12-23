@@ -81,6 +81,14 @@ function getRecord(overrides: Record<string, unknown> = {}): string {
   });
 }
 
+/** hc get responder that echoes the queried terminal's address (mock fidelity). */
+function respondAddressEchoingGet(recordFor: (address: string) => string): void {
+  harness.respond(
+    (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+    (cmd) => harness.ok(recordFor(cmd[2] ?? "t9")),
+  );
+}
+
 /** Responders for a teardownable repo: agent live at the worktree, merged PR. */
 function givenTeardownableRepo(): void {
   harness.respond((cmd) => cmd[0] === "git" && cmd[1] === "rev-parse", () => harness.ok(REPO_ROOT));
@@ -233,6 +241,8 @@ describe("teardownIssue — no terminal found", () => {
 
 describe("teardownIssue — machine-scoped resolution (Decision 7 as amended)", () => {
   it("stops imp-<n> on the requested machine, never the same-named local terminal", async () => {
+    // get echoes the queried address so the mock exercises address fidelity
+    // (Decision 7 amended relies on it).
     let killed = false;
     harness.respond(
       (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
@@ -241,9 +251,8 @@ describe("teardownIssue — machine-scoped resolution (Decision 7 as amended)", 
         return harness.ok("");
       },
     );
-    harness.respond(
-      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
-      () => harness.ok(killed ? getRecord({ state: "finished", status: null }) : getRecord()),
+    respondAddressEchoingGet((address) =>
+      killed ? getRecord({ address, state: "finished", status: null }) : getRecord({ address }),
     );
     // Registered FIRST: remote-first fixture — imp-7 exists BOTH locally (t9)
     // and on vps (vps/t9); only the requested machine's may be stopped.
