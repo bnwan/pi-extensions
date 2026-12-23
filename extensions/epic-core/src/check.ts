@@ -1,7 +1,6 @@
-import { AGENT_PREFIX } from "./constants";
-import { buildIssueBranch, buildIssueWorktreePath, repoNameFromRoot } from "./git";
 import { isCoreEnv } from "./core";
-import { shell } from "./shell";
+import { buildIssueBranch, buildIssueWorktreePath, repoNameFromRoot } from "./git";
+import { shell, shellOrThrow } from "./shell";
 
 export type TeardownOptions = {
   /**
