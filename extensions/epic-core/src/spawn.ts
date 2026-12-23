@@ -138,12 +138,20 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
     const stopNotes = terminalAddress !== null ? await stopTerminal(terminalAddress) : [];
     const removeWorktree = shell(["git", "worktree", "remove", "--force", worktree], repoRoot);
     const deleteBranch = shell(["git", "branch", "-D", branch], repoRoot);
+    // "stopped" only when the terminal stop came back with no notes — a
+    // leftover note (still live, rm/kill failed) means we only ATTEMPTED it.
+    const terminalPart =
+      terminalAddress === null
+        ? ""
+        : stopNotes.length === 0
+          ? `stopped terminal ${terminalAddress}, `
+          : `attempted to stop terminal ${terminalAddress}, `;
     const rollback =
       removeWorktree.exitCode === 0 && deleteBranch.exitCode === 0
-        ? `Rolled back: ${
-            terminalAddress !== null ? `stopped terminal ${terminalAddress}, ` : ""
-          }removed worktree ${worktree} and deleted branch ${branch}.`
-        : `Rollback INCOMPLETE (worktree ${worktree} may remain — remove it manually): ${removeWorktree.stderr} ${deleteBranch.stderr}`;
+        ? `Rolled back: ${terminalPart}removed worktree ${worktree} and deleted branch ${branch}.`
+        : `Rollback INCOMPLETE (worktree ${worktree} may remain — remove it manually): ${removeWorktree.stderr} ${deleteBranch.stderr}${
+            terminalAddress !== null ? `; terminal stop: attempted, see notes below` : ""
+          }`;
     const notes =
       stopNotes.length > 0 ? `\nTerminal stop notes: ${stopNotes.join("; ")}` : "";
     throw new Error(
