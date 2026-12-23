@@ -4,8 +4,10 @@ import {
   buildIssueBranch,
   buildIssueWorktreePath,
   parseGitWorktreeList,
+  parseOwnerRepo,
   repoNameFromRoot,
 } from "./git";
+import { findMergedPR } from "./github";
 import { shell, shellOrThrow } from "./shell";
 
 export type TeardownOptions = {
@@ -86,14 +88,24 @@ export async function teardownIssue(issue: number, cwd: string, options?: Teardo
     notes.push(`no worktree found for ${branch} at ${worktree}`);
   }
 
-  // Delete the local branch when a MERGED PR exists for it, so an unmerged
-  // branch is never destroyed by a premature teardown.
+  // Delete the local branch — only when a MERGED PR exists for it, so an
+  // unmerged branch is never destroyed by a premature teardown.
   let deletedBranch: string | null = null;
-  const branchDelete = shell(["git", "branch", "-D", branch], repoRoot);
-  if (branchDelete.exitCode === 0) {
-    deletedBranch = branch;
+  const ownerRepo = parseOwnerRepo(
+    shellOrThrow(["git", "config", "--get", "remote.origin.url"], cwd),
+  );
+  const mergedPR = ownerRepo !== null ? findMergedPR(ownerRepo, branch, repoRoot) : null;
+  if (mergedPR !== null) {
+    const branchDelete = shell(["git", "branch", "-D", branch], repoRoot);
+    if (branchDelete.exitCode === 0) {
+      deletedBranch = branch;
+    } else {
+      notes.push(`branch delete failed: ${branchDelete.stderr || branchDelete.stdout}`);
+    }
   } else {
-    notes.push(`branch delete failed: ${branchDelete.stderr || branchDelete.stdout}`);
+    notes.push(
+      `local branch ${branch} NOT deleted — no merged PR found for it (delete manually if appropriate)`,
+    );
   }
 
   shell(["git", "worktree", "prune"], repoRoot);
