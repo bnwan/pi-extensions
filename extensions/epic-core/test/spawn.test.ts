@@ -223,6 +223,46 @@ describe("spawnPick — rollback with a still-live agent (never delete its workt
   });
 });
 
+describe("spawnPick — rollback resolves a name-blocked or orphaned terminal (issue's coreKill(imp-<n>) contract)", () => {
+  it("stops the imp-<n> terminal found by coreFind when coreRun never returned an address", async () => {
+    // Registered FIRST: hc run fails (e.g. name in use), but an imp-7 terminal
+    // exists (a leftover from an earlier spawn) — the rollback contract targets
+    // imp-<n>, so it must be resolved and stopped, not left behind.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "run", () => harness.fail("terminal name imp-7 already in use"));
+    let killed = false;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        return harness.ok("");
+      },
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => harness.ok(killed ? terminalRecord({ state: "finished", status: null, turn: 1 }) : terminalRecord()),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "ls" && cmd[2] === "--all", () =>
+      harness.ok(
+        JSON.stringify({ terminals: [{ address: "t9", name: AGENT, cwd: WORKTREE, state: "live", status: "working", turn: 0 }] }),
+      ),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "rm", () => harness.ok(""));
+    harness.respond(
+      (cmd) =>
+        (cmd[0] === "git" && cmd[1] === "branch" && cmd[2] === "-D") ||
+        (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "remove"),
+      () => harness.ok(""),
+    );
+    givenSpawnableRepo();
+
+    await expect(spawnPick({ issue: ISSUE, cwd: REPO_ROOT })).rejects.toThrow(
+      /Rolled back: stopped terminal t9, removed worktree \/repo-issue-7 and deleted branch repo\/issue-7\./,
+    );
+    expect(harness.calls.some((c) => c.cmd.join(" ") === "hc kill t9")).toBe(true);
+    expect(harness.calls.some((c) => c.cmd.join(" ") === "hc rm t9")).toBe(true);
+  });
+});
+
 describe("spawnPick — rollback message honesty", () => {
   it("says ATTEMPTED when the terminal stop left notes, never plain 'stopped'", async () => {
     // Registered FIRST: send fails, kill succeeds, rm fails → stopTerminal notes.
