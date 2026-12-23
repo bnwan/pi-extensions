@@ -189,6 +189,44 @@ describe("spawnPick — dry_run (Decision 8: print the exact hc calls, mutate no
   });
 });
 
+describe("spawnPick — rollback after a successful hc run (kill → poll → rm)", () => {
+  it("stops the terminal (rm only once finished) and removes worktree + branch when hc send fails", async () => {
+    // Registered FIRST: hc send fails after the agent started.
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "send", () => harness.fail("send failed"));
+    // The poll: the terminal flips to finished on the second hc get.
+    let gets = 0;
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () => {
+      gets += 1;
+      return gets >= 2
+        ? harness.ok(terminalRecord({ state: "finished", status: null, turn: 1 }))
+        : harness.ok(terminalRecord());
+    });
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "rm", () => harness.ok(""));
+    harness.respond(
+      (cmd) =>
+        (cmd[0] === "git" && cmd[1] === "branch" && cmd[2] === "-D") ||
+        (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "remove"),
+      () => harness.ok(""),
+    );
+    givenSpawnableRepo();
+
+    await expect(spawnPick({ issue: ISSUE, cwd: REPO_ROOT })).rejects.toThrow(
+      /send failed\nRolled back: stopped terminal vps\/t9, removed worktree \/repo-issue-7 and deleted branch repo\/issue-7\./,
+    );
+
+    // The kill → poll → rm sequence: hc rm runs only after the terminal
+    // reported finished, and rm addresses the terminal, not the name.
+    const seq = harness.calls.map((c) => c.cmd.join(" "));
+    const killAt = seq.findIndex((s) => s.startsWith("hc kill vps/t9"));
+    const getAfterKill = seq.findIndex((s, i) => i > killAt && s.startsWith("hc get vps/t9"));
+    const rmAt = seq.findIndex((s) => s.startsWith("hc rm vps/t9"));
+    expect(killAt).toBeGreaterThan(-1);
+    expect(getAfterKill).toBeGreaterThan(killAt);
+    expect(rmAt).toBeGreaterThan(getAfterKill);
+    expect(seq.filter((s) => s.startsWith("hc rm")).length).toBe(1);
+  });
+});
+
 describe("spawnPick — labels (Decision 8 + CALL-3: opportunistic when epic is given)", () => {
   it("labels the spawned agent epic=<e> issue=<n> at the ADDRESS", async () => {
     givenSpawnableRepo();
