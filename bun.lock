@@ -9,6 +9,17 @@
         "vitest": "^3.1.1",
       },
     },
+    "extensions/epic-core": {
+      "name": "epic-core-extension",
+      "devDependencies": {
+        "@earendil-works/pi-coding-agent": "^0.84.4",
+        "typebox": "^1.3.7",
+      },
+      "peerDependencies": {
+        "@earendil-works/pi-coding-agent": "*",
+        "typebox": "*",
+      },
+    },
     "extensions/epic-next": {
       "name": "epic-next-extension",
       "devDependencies": {
@@ -472,6 +483,8 @@
     "emoji-regex": ["emoji-regex@8.0.0", "", {}, "sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A=="],
 
     "end-of-stream": ["end-of-stream@1.4.5", "", { "dependencies": { "once": "^1.4.0" } }, "sha512-ooEGc6HP26xXq/N+GCGOT0JKCLDGrq2bQUZrQ7gyrJiZANJ/8YDTxTpQBXGMn+WbIQXNVpyWymm7KYVICQnyOg=="],
+
+    "epic-core-extension": ["epic-core-extension@workspace:extensions/epic-core"],
 
     "epic-next-extension": ["epic-next-extension@workspace:extensions/epic-next"],
 

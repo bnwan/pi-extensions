@@ -154,6 +154,10 @@ describe("parseTerminalGet (hc get)", () => {
   it("returns null when the terminal is not found (non-record output)", () => {
     expect(parseTerminalGet('{"error":{"kind":"not_found"}}')).toBe(null);
   });
+
+  it("throws a clear error on malformed JSON", () => {
+    expect(() => parseTerminalGet("garbage")).toThrow(/Failed to parse.*hc get/i);
+  });
 });
 
 describe("normalizeStatus — one normalizer serves both status shapes", () => {
