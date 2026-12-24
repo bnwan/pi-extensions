@@ -1,5 +1,18 @@
 import { AGENT_PREFIX, DEFAULT_BASE_BRANCH } from "./constants";
-import { coreFind, coreGet, coreLabelSoft, coreRun, coreSend, isCoreEnv, runArgv, stopTerminal, type StopTerminalOptions } from "./core";
+import {
+  coreFind,
+  coreGet,
+  coreLabelSoft,
+  coreRun,
+  coreSend,
+  isCoreEnv,
+  runArgv,
+  stopTerminal,
+  waitForPiBoot,
+  waitForPromptAcceptance,
+  type SpawnWaitOptions,
+  type StopTerminalOptions,
+} from "./core";
 import { buildIssueBranch, buildIssueWorktreePath, cwdIsWorktree, mainRepoRoot, parseGitWorktreeList, repoNameFromRoot } from "./git";
 import { buildSpawnPrompt } from "./prompts";
 import { shell, shellOrThrow } from "./shell";
@@ -29,6 +42,11 @@ export type SpawnOptions = {
   baseBranch?: string;
   /** stopTerminal knobs (test seam; production uses hc's natural 0.5 s cadence). */
   stop?: StopTerminalOptions;
+  /**
+   * Boot-gate + acceptance-poll knobs (test seam; production uses the
+   * SPAWN_* constants at a 0.5 s cadence — the 2048 #330 boot-race guards).
+   */
+  wait?: SpawnWaitOptions;
   notify?: (message: string) => void;
 };
 
@@ -76,6 +94,12 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
     // (Decision 7 amended — sending to a name fails in hc), so the plan prints
     // the <address> placeholder those calls fill in.
     notify("  hc send <address> <implementer prompt for #" + options.issue + ">");
+    notify(
+      "  hc get <address>      (boot gate, then acceptance poll — status off idle / turn > 0)",
+    );
+    notify(
+      "  hc keys <address> enter  (corrective submit — only when the acceptance poll lapses)",
+    );
     if (options.epic !== undefined) {
       notify(`  hc label <address> epic=${options.epic} issue=${options.issue}`);
     }
@@ -108,12 +132,39 @@ export async function spawnPick(options: SpawnOptions): Promise<SpawnRecord> {
     terminalAddress = started.address;
 
     // Drive it: the agent follows /skill:implementer end-to-end. hc send
-    // pastes and presses Enter — no --wait, so agents run in parallel.
+    // pastes and presses Enter — no --wait, so agents run in parallel — but
+    // NEVER blind: the paste waits for pi's first reported status (the boot
+    // gate), then the acceptance poll verifies the prompt actually took
+    // (status off "idle" / turn > 0), self-healing with one corrective Enter
+    // and failing the spawn into rollback otherwise. Incident 2048 #330
+    // (2026-12-24): a send that raced the fresh TUI left the prompt sitting
+    // unsubmitted for ~9 minutes, reading alive the whole time.
+    const wait = options.wait;
+    notify(`Waiting for pi (${agent}) to boot before pasting the prompt…`);
+    await waitForPiBoot(started.address, wait);
+
     notify(`Prompting ${agent} (gate=${options.gate === true})…`);
     coreSend(
       started.address,
       buildSpawnPrompt({ issue: options.issue, worktree, gate: options.gate === true }),
     );
+
+    notify(`Verifying ${agent} accepted the prompt…`);
+    const acceptance = await waitForPromptAcceptance(started.address, wait);
+    if (!acceptance.accepted) {
+      throw new Error(
+        acceptance.exited
+          ? `pi (${agent}) exited after the prompt was sent — spawn rolled back, re-run epic_spawn`
+          : `the implementer prompt was never accepted by ${agent}${
+              acceptance.correctiveEnter ? " even after a corrective Enter" : ""
+            } — spawn rolled back, re-run epic_spawn`,
+      );
+    }
+    if (acceptance.correctiveEnter) {
+      notify(
+        `The prompt sat unsubmitted (fresh-pi boot race) — a corrective Enter submitted it; ${agent} is running.`,
+      );
+    }
 
     // Labels are opportunistic (CALL-3): epic/issue when known, nothing otherwise.
     // Their failure is non-fatal — a cosmetic label never rolls a healthy,
