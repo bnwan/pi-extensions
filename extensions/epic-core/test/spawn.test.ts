@@ -104,6 +104,9 @@ function givenSpawnableRepo(): void {
   );
   harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "run", () => harness.ok(terminalRecord()));
   harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "send", () => harness.ok(""));
+  // The boot gate + acceptance poll read the terminal back — pi is already
+  // up and working in the clean fixture, so both pass on the first poll.
+  harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () => harness.ok(terminalRecord()));
   harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "label", () => harness.ok(""));
 }
 
@@ -458,14 +461,24 @@ describe("spawnPick — rollback after a successful hc run (kill → poll → rm
   it("stops the terminal (rm only once finished) and removes worktree + branch when hc send fails", async () => {
     // Registered FIRST: hc send fails after the agent started.
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "send", () => harness.fail("send failed"));
-    // The poll: the terminal flips to finished on the second hc get.
-    let gets = 0;
-    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () => {
-      gets += 1;
-      return gets >= 2
-        ? harness.ok(terminalRecord({ state: "finished", status: null, turn: 1 }))
-        : harness.ok(terminalRecord());
-    });
+    // The poll: the terminal flips to finished once it is killed. (The boot
+    // gate + acceptance poll read live terminals too, so a bare get counter
+    // would flip the record to finished before the stop path ever polled.)
+    let killed = false;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        return harness.ok("");
+      },
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "get", () =>
+      harness.ok(
+        killed
+          ? terminalRecord({ state: "finished", status: null, turn: 1 })
+          : terminalRecord(),
+      ),
+    );
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "kill", () => harness.ok(""));
     harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "rm", () => harness.ok(""));
     harness.respond(
@@ -605,5 +618,120 @@ describe("spawnPick — happy path (worktree → hc run → hc send)", () => {
     ]);
     // No epic given → no label call (CALL-3: labels are opportunistic).
     expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "label")).toBe(false);
+    // Clean path: the boot gate + acceptance poll ran (hc get), but no
+    // corrective Enter was needed (the acceptance poll accepted on first read).
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "get")).toBe(true);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "keys")).toBe(false);
+  });
+});
+
+describe("spawnPick — prompt acceptance guards (the 2048 #330 boot-race incident)", () => {
+  it("self-heals an unsubmitted prompt with one corrective Enter and surfaces the note", async () => {
+    // The incident shape: pi boots (reports "idle"), hc send fires, and the
+    // acceptance poll finds the agent still "idle" with turn 0 — the prompt
+    // sits unsubmitted in the editor. The corrective hc keys enter flips it
+    // to working and the spawn claims success WITH the hiccup surfaced.
+    let entered = false;
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "keys",
+      () => {
+        entered = true;
+        return harness.ok('{"status":"idle","turn":0}');
+      },
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () =>
+        harness.ok(
+          entered
+            ? terminalRecord()
+            : terminalRecord({ status: { app: "pi", state: "idle" } }),
+        ),
+    );
+    givenSpawnableRepo();
+    const notes: string[] = [];
+
+    const record = await spawnPick({
+      issue: ISSUE,
+      cwd: REPO_ROOT,
+      wait: { timeoutMs: 30, intervalMs: 5, sleep: async () => {} },
+      notify: (m) => notes.push(m),
+    });
+
+    expect(record.terminal).toBe(ADDRESS);
+    expect(harness.calls.some((c) => c.cmd.join(" ") === `hc keys ${ADDRESS} enter`)).toBe(true);
+    expect(harness.calls.some((c) => c.cmd[0] === "git" && c.cmd[1] === "worktree" && c.cmd[2] === "remove")).toBe(false);
+    expect(notes.some((m) => /corrective Enter submitted it/.test(m))).toBe(true);
+  });
+
+  it("fails the spawn (rollback) when the prompt is never accepted even after the corrective Enter", async () => {
+    // A stuck-in-editor prompt must never read as a healthy spawn: both
+    // acceptance windows lapse on an "idle" agent, the spawn throws, and the
+    // full rollback frees the worktree/branch for a re-run of epic_spawn.
+    let killed = false;
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "keys", () => harness.ok(""));
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "kill",
+      () => {
+        killed = true;
+        return harness.ok("");
+      },
+    );
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () =>
+        harness.ok(
+          killed
+            ? terminalRecord({ state: "finished", status: null, exit_code: 0 })
+            : terminalRecord({ status: { app: "pi", state: "idle" } }),
+        ),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "rm", () => harness.ok(""));
+    harness.respond(
+      (cmd) =>
+        (cmd[0] === "git" && cmd[1] === "branch" && cmd[2] === "-D") ||
+        (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "remove"),
+      () => harness.ok(""),
+    );
+    givenSpawnableRepo();
+
+    const message = await spawnPick({
+      issue: ISSUE,
+      cwd: REPO_ROOT,
+      wait: { timeoutMs: 30, intervalMs: 5, sleep: async () => {} },
+      stop: { timeoutMs: 100, intervalMs: 20, sleep: async () => {} },
+    }).catch((e) => (e instanceof Error ? e.message : String(e)));
+
+    expect(message).toMatch(/the implementer prompt was never accepted by imp-7 even after a corrective Enter/);
+    expect(message).toMatch(/Rolled back: stopped terminal vps\/t9, removed worktree \/repo-issue-7 and deleted branch repo\/issue-7\./);
+    expect(harness.calls.some((c) => c.cmd.join(" ") === `hc keys ${ADDRESS} enter`)).toBe(true);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "kill" && c.cmd[2] === ADDRESS)).toBe(true);
+  });
+
+  it("fails fast (before the paste) when pi exits during boot", async () => {
+    // A dead pi never receives the prompt: the boot gate throws on the
+    // finished record and the rollback frees the worktree/branch.
+    harness.respond(
+      (cmd) => cmd[0] === "hc" && cmd[1] === "get",
+      () => harness.ok(terminalRecord({ state: "finished", status: null, exit_code: 1 })),
+    );
+    harness.respond((cmd) => cmd[0] === "hc" && cmd[1] === "rm", () => harness.ok(""));
+    harness.respond(
+      (cmd) =>
+        (cmd[0] === "git" && cmd[1] === "branch" && cmd[2] === "-D") ||
+        (cmd[0] === "git" && cmd[1] === "worktree" && cmd[2] === "remove"),
+      () => harness.ok(""),
+    );
+    givenSpawnableRepo();
+
+    const message = await spawnPick({
+      issue: ISSUE,
+      cwd: REPO_ROOT,
+      wait: { timeoutMs: 100, intervalMs: 20, sleep: async () => {} },
+    }).catch((e) => (e instanceof Error ? e.message : String(e)));
+
+    expect(message).toMatch(/pi exited during boot in vps\/t9 \(exit 1\)/);
+    expect(harness.calls.some((c) => c.cmd[0] === "hc" && c.cmd[1] === "send")).toBe(false);
+    expect(message).toMatch(/removed worktree \/repo-issue-7 and deleted branch repo\/issue-7\./);
   });
 });

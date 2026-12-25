@@ -371,3 +371,128 @@ export function findAddress(
 export function coreFind(name: string, machine?: string): string | null {
   return findAddress(coreLs(), name, machine);
 }
+
+// ── Spawn boot + prompt-acceptance guards ──
+//
+// Incident (2048 epic #330, 2026-12-24): `hc send` fired while the fresh pi
+// TUI was still booting — the implementer prompt landed in the input editor
+// but its Enter was swallowed, and the agent sat at turn 0 / "idle" for ~9
+// minutes reading as a healthy spawn. Two guards prevent a repeat: the paste
+// happens only after pi reports its first status (the boot gate), and the
+// send is then verified by an acceptance poll (status flips off "idle", or a
+// turn is recorded) that self-heals with one corrective Enter before the
+// spawn may claim success. A never-accepted prompt FAILS the spawn (spawn.ts
+// rolls the terminal/worktree/branch back) — a stuck-in-editor prompt must
+// never read as a healthy agent.
+
+/** Poll cadence shared by the boot + acceptance guards (stopTerminal's 0.5 s). */
+export const SPAWN_POLL_INTERVAL_MS = 500;
+/** Time for pi to report its first status after hc run, before the paste. */
+export const SPAWN_BOOT_TIMEOUT_MS = 30_000;
+/** Time for the submitted prompt to flip pi off "idle" — before and after the corrective Enter. */
+export const SPAWN_ACCEPT_TIMEOUT_MS = 30_000;
+
+export type SpawnWaitOptions = {
+  /** Test seam; defaults to a real setTimeout-backed tick. */
+  sleep?: (ms: number) => Promise<void>;
+  intervalMs?: number;
+  timeoutMs?: number;
+};
+
+const spawnSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The boot gate: wait until pi reports a status after `hc run` (live + a
+ * status present — `hc get` carried both ~2 s into the incident's spawns).
+ * The paste waits for this signal; a paste that races the fresh TUI reads as
+ * accepted but sits unsubmitted in the editor. Throws (the spawn rolls back)
+ * when pi exits during boot or no status appears inside the window.
+ */
+export async function waitForPiBoot(address: string, options?: SpawnWaitOptions): Promise<void> {
+  const sleep = options?.sleep ?? spawnSleep;
+  const intervalMs = options?.intervalMs ?? SPAWN_POLL_INTERVAL_MS;
+  const timeoutMs = options?.timeoutMs ?? SPAWN_BOOT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const terminal = coreGet(address);
+    if (terminal !== null) {
+      if (terminal.state === "finished") {
+        throw new Error(
+          `pi exited during boot in ${address} (exit ${terminal.exit_code ?? "?"}) — the prompt was never sent`,
+        );
+      }
+      if (terminal.status !== null) {
+        return;
+      }
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `pi never reported a boot status within ${timeoutMs} ms (${address}) — refusing to paste into an unready editor (a raced paste leaves the prompt unsubmitted)`,
+      );
+    }
+    await sleep(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
+  }
+}
+
+export type PromptAcceptance = {
+  /** pi flipped off "idle" (working/blocked/…) or recorded a turn. */
+  accepted: boolean;
+  /** The corrective Enter was KEYED — true means the boot race happened and the self-heal ran. */
+  correctiveEnter: boolean;
+  /** pi reported finished after the send — dead on arrival, not acceptance. */
+  exited: boolean;
+};
+
+/**
+ * The acceptance poll (post-send): the submitted prompt flips pi off
+ * "idle" (working/blocked/…) or records a turn within the window. When the
+ * first window lapses, the incident's manual fix is automated — one
+ * corrective `hc keys <address> enter` — and the poll resumes. Accepted
+ * after the corrective Enter is still accepted (the race self-healed), but
+ * the caller is told so it can surface the hiccup; never accepted fails the
+ * spawn (rollback) rather than leaving a silent idle agent.
+ */
+export async function waitForPromptAcceptance(
+  address: string,
+  options?: SpawnWaitOptions,
+): Promise<PromptAcceptance> {
+  const sleep = options?.sleep ?? spawnSleep;
+  const intervalMs = options?.intervalMs ?? SPAWN_POLL_INTERVAL_MS;
+  const timeoutMs = options?.timeoutMs ?? SPAWN_ACCEPT_TIMEOUT_MS;
+  const isAccepted = (terminal: CoreTerminal): boolean =>
+    (terminal.status !== null && terminal.status !== "idle") || (terminal.turn !== null && terminal.turn > 0);
+
+  const window = async (): Promise<PromptAcceptance | null> => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const terminal = coreGet(address);
+      if (terminal !== null) {
+        if (terminal.state === "finished") {
+          return { accepted: false, correctiveEnter: false, exited: true };
+        }
+        if (isAccepted(terminal)) {
+          return { accepted: true, correctiveEnter: false, exited: false };
+        }
+      }
+      if (Date.now() >= deadline) {
+        return null;
+      }
+      await sleep(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
+    }
+  };
+
+  const first = await window();
+  if (first !== null) {
+    return first;
+  }
+  const corrective = shell(["hc", "keys", address, "enter"]);
+  const correctiveAttempted = corrective.exitCode === 0;
+  const second = await window();
+  if (second !== null) {
+    // Preserve the fact that the boot race happened (post-Enter acceptance).
+    return correctiveAttempted && second.accepted
+      ? { ...second, correctiveEnter: true }
+      : second;
+  }
+  return { accepted: false, correctiveEnter: correctiveAttempted, exited: false };
+}
